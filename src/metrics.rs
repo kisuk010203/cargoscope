@@ -1,14 +1,20 @@
 //! Graph metrics: structural entropy via Kirchhoff's Matrix Tree Theorem.
 //!
 //! Graph entropy is defined as `H(G) = ln(t(G))` where `t(G)` is the number
-//! of spanning arborescences (directed spanning trees). For a directed graph
-//! this is computed via Tutte's directed Matrix Tree Theorem:
+//! of undirected spanning trees. Directed edges are treated as undirected
+//! (symmetric) for this computation, since dependency graphs are typically
+//! DAGs and the undirected interpretation captures structural complexity.
 //!
-//! 1. Build the **in-degree Laplacian** `L = D_in - A` (where `A` is the
-//!    adjacency matrix and `D_in` is the diagonal matrix of in-degrees).
-//! 2. Delete the row and column of a chosen root node to get an `(n-1)×(n-1)` matrix.
+//! The computation uses the classical Kirchhoff Matrix Tree Theorem:
+//!
+//! 1. Build the **undirected Laplacian** `L = D - A` (where `A` is the
+//!    symmetric adjacency matrix and `D` is the diagonal degree matrix).
+//! 2. Delete one row and column to get an `(n-1)×(n-1)` cofactor matrix.
 //! 3. `t(G) = |det(L')|` — the absolute value of the determinant.
 //! 4. `H = ln(t(G))`.
+//!
+//! For disconnected graphs, entropy is computed per connected component
+//! and summed: `H(G) = Σ ln(t(Cᵢ))`.
 //!
 //! The determinant is computed via LU decomposition with partial pivoting,
 //! so no external linear algebra crate is needed.
@@ -23,8 +29,7 @@ use crate::graph::{DepGraph, GraphEdge, GraphNode};
 /// Metrics computed for a [`DepGraph`].
 #[derive(Debug, Clone, Serialize)]
 pub struct GraphMetrics {
-    /// Number of directed spanning arborescences (spanning tree count).
-    /// For undirected interpretation, this counts rooted spanning trees.
+    /// Number of undirected spanning trees (product across connected components).
     pub spanning_tree_count: f64,
     /// Graph entropy: `ln(spanning_tree_count)`. Zero if the count is ≤ 1.
     pub entropy: f64,
@@ -155,6 +160,7 @@ fn fan_in_out(dep_graph: &DepGraph, incoming: bool) -> Option<FanEntry> {
             let deg = g.edges_directed(idx, dir).count();
             (idx, deg)
         })
+        .filter(|&(_, deg)| deg > 0)
         .max_by_key(|&(_, deg)| deg)
         .map(|(idx, degree)| {
             let label = match &g[idx] {
