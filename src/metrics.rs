@@ -19,12 +19,17 @@
 //! The determinant is computed via LU decomposition with partial pivoting,
 //! so no external linear algebra crate is needed.
 
+use std::collections::{HashMap, HashSet};
+
 use petgraph::Direction;
+use petgraph::algo::tarjan_scc;
 use petgraph::graph::DiGraph;
 use petgraph::visit::EdgeRef;
 use serde::Serialize;
 
 use crate::graph::{DepGraph, GraphEdge, GraphNode};
+use crate::resolve::ResolvedCrate;
+use crate::types::{ItemKind, ModulePath};
 
 /// Metrics computed for a [`DepGraph`].
 #[derive(Debug, Clone, Serialize)]
@@ -169,6 +174,162 @@ fn fan_in_out(dep_graph: &DepGraph, incoming: bool) -> Option<FanEntry> {
             };
             FanEntry { label, degree }
         })
+}
+
+// ---------------------------------------------------------------------------
+// Per-module coupling metrics (Robert C. Martin)
+// ---------------------------------------------------------------------------
+
+/// Per-module coupling metrics following Robert C. Martin's package principles.
+#[derive(Debug, Clone, Serialize)]
+pub struct ModuleMetrics {
+    /// Module path label.
+    pub label: String,
+    /// Afferent coupling: number of modules that depend on this module.
+    pub ca: usize,
+    /// Efferent coupling: number of modules this module depends on.
+    pub ce: usize,
+    /// Instability: Ce / (Ca + Ce). 0 = stable, 1 = unstable. `None` if Ca+Ce=0.
+    pub instability: Option<f64>,
+    /// Abstractness: traits / total_items. 0 = concrete, 1 = abstract. `None` if no items.
+    pub abstractness: Option<f64>,
+    /// Distance from main sequence: |A + I - 1|. `None` if I or A is unavailable.
+    pub distance: Option<f64>,
+    /// In-degree (fan-in) in the module graph.
+    pub fan_in: usize,
+    /// Out-degree (fan-out) in the module graph.
+    pub fan_out: usize,
+    /// Whether this module participates in a dependency cycle.
+    pub in_cycle: bool,
+}
+
+/// Compute per-module coupling metrics from the module-level graph and resolved crate.
+#[must_use]
+pub fn compute_module_metrics(dep_graph: &DepGraph, resolved: &ResolvedCrate) -> Vec<ModuleMetrics> {
+    let g = &dep_graph.graph;
+
+    // Build sets of unique module dependencies (collapse parallel edges).
+    let mut dependents_of: HashMap<petgraph::graph::NodeIndex, HashSet<petgraph::graph::NodeIndex>> = HashMap::new();
+    let mut dependencies_of: HashMap<petgraph::graph::NodeIndex, HashSet<petgraph::graph::NodeIndex>> = HashMap::new();
+
+    for edge in g.edge_references() {
+        let src = edge.source();
+        let tgt = edge.target();
+        if src != tgt {
+            dependencies_of.entry(src).or_default().insert(tgt);
+            dependents_of.entry(tgt).or_default().insert(src);
+        }
+    }
+
+    // Detect cycles via Tarjan SCC.
+    let sccs = tarjan_scc(g);
+    let mut in_cycle: HashSet<petgraph::graph::NodeIndex> = HashSet::new();
+    for scc in &sccs {
+        if scc.len() > 1 {
+            for &idx in scc {
+                in_cycle.insert(idx);
+            }
+        }
+    }
+
+    // Reverse lookup: ModulePath → item counts.
+    let mut trait_counts: HashMap<&ModulePath, usize> = HashMap::new();
+    let mut item_counts: HashMap<&ModulePath, usize> = HashMap::new();
+    for (path, module_info) in &resolved.modules {
+        let traits = module_info.items.iter().filter(|i| i.kind == ItemKind::Trait).count();
+        trait_counts.insert(path, traits);
+        item_counts.insert(path, module_info.items.len());
+    }
+
+    let mut results = Vec::new();
+
+    for idx in g.node_indices() {
+        let (label, mod_path) = match &g[idx] {
+            GraphNode::Module { path, .. } => (path.to_string(), Some(path)),
+            GraphNode::Item { name, module, .. } => (format!("{module}::{name}"), None),
+        };
+
+        let ca = dependents_of.get(&idx).map_or(0, |s| s.len());
+        let ce = dependencies_of.get(&idx).map_or(0, |s| s.len());
+        let fan_in = g.edges_directed(idx, Direction::Incoming).count();
+        let fan_out = g.edges_directed(idx, Direction::Outgoing).count();
+
+        let instability = if ca + ce > 0 {
+            Some(ce as f64 / (ca + ce) as f64)
+        } else {
+            None
+        };
+
+        let abstractness = mod_path.and_then(|p| {
+            let total = *item_counts.get(p)?;
+            if total > 0 {
+                Some(*trait_counts.get(p).unwrap_or(&0) as f64 / total as f64)
+            } else {
+                None
+            }
+        });
+
+        let distance = match (instability, abstractness) {
+            (Some(i), Some(a)) => Some((a + i - 1.0).abs()),
+            _ => None,
+        };
+
+        results.push(ModuleMetrics {
+            label,
+            ca,
+            ce,
+            instability,
+            abstractness,
+            distance,
+            fan_in,
+            fan_out,
+            in_cycle: in_cycle.contains(&idx),
+        });
+    }
+
+    // Sort by label for stable output.
+    results.sort_by(|a, b| a.label.cmp(&b.label));
+    results
+}
+
+// ---------------------------------------------------------------------------
+// Cycle metrics (Tarjan SCC)
+// ---------------------------------------------------------------------------
+
+/// Cycle-related metrics computed from strongly connected components.
+#[derive(Debug, Clone, Serialize)]
+pub struct CycleMetrics {
+    /// Number of non-trivial SCCs (cycles with 2+ nodes).
+    pub cycle_count: usize,
+    /// Size of the largest cycle (0 if no cycles).
+    pub largest_cycle_size: usize,
+    /// Fraction of nodes participating in any cycle.
+    pub participation_ratio: f64,
+}
+
+/// Detect cycles in the dependency graph via Tarjan's SCC algorithm.
+#[must_use]
+pub fn compute_cycle_metrics(dep_graph: &DepGraph) -> CycleMetrics {
+    let g = &dep_graph.graph;
+    let n = g.node_count();
+
+    let sccs = tarjan_scc(g);
+    let non_trivial: Vec<&Vec<_>> = sccs.iter().filter(|scc| scc.len() > 1).collect();
+
+    let cycle_count = non_trivial.len();
+    let largest_cycle_size = non_trivial.iter().map(|scc| scc.len()).max().unwrap_or(0);
+    let nodes_in_cycles: usize = non_trivial.iter().map(|scc| scc.len()).sum();
+    let participation_ratio = if n > 0 {
+        nodes_in_cycles as f64 / n as f64
+    } else {
+        0.0
+    };
+
+    CycleMetrics {
+        cycle_count,
+        largest_cycle_size,
+        participation_ratio,
+    }
 }
 
 /// Build a symmetric adjacency matrix from a directed graph.
@@ -518,5 +679,174 @@ mod tests {
         assert_eq!(m.max_fan_in.as_ref().unwrap().degree, 2);
         assert!(m.max_fan_in.as_ref().unwrap().label.contains("b"));
         assert_eq!(m.max_fan_out.as_ref().unwrap().degree, 1);
+    }
+
+    // -----------------------------------------------------------------------
+    // Cycle metrics tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn cycle_metrics_dag() {
+        // a -> b -> c (DAG, no cycles)
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        let c = g.add_node(module_node("c"));
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(b, c, GraphEdge { kind: DepKind::Use, item_name: None });
+        let cm = compute_cycle_metrics(&wrap(g));
+        assert_eq!(cm.cycle_count, 0);
+        assert_eq!(cm.largest_cycle_size, 0);
+        assert!((cm.participation_ratio).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cycle_metrics_single_cycle() {
+        // a -> b -> c -> a (3-node cycle)
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        let c = g.add_node(module_node("c"));
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(b, c, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(c, a, GraphEdge { kind: DepKind::Use, item_name: None });
+        let cm = compute_cycle_metrics(&wrap(g));
+        assert_eq!(cm.cycle_count, 1);
+        assert_eq!(cm.largest_cycle_size, 3);
+        assert!((cm.participation_ratio - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cycle_metrics_partial_participation() {
+        // a -> b -> c -> b (cycle b<->c), d standalone
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        let c = g.add_node(module_node("c"));
+        g.add_node(module_node("d"));
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(b, c, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(c, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        let cm = compute_cycle_metrics(&wrap(g));
+        assert_eq!(cm.cycle_count, 1);
+        assert_eq!(cm.largest_cycle_size, 2);
+        assert!((cm.participation_ratio - 0.5).abs() < 1e-9); // 2 of 4 nodes
+    }
+
+    // -----------------------------------------------------------------------
+    // Coupling metrics tests
+    // -----------------------------------------------------------------------
+
+    fn make_resolved_for_coupling() -> (DepGraph, ResolvedCrate) {
+        use crate::types::{Dependency, ItemInfo, ModuleInfo, Visibility};
+
+        let a = ModulePath::from(vec!["crate".to_owned(), "a".to_owned()]);
+        let b = ModulePath::from(vec!["crate".to_owned(), "b".to_owned()]);
+        let c = ModulePath::from(vec!["crate".to_owned(), "c".to_owned()]);
+
+        // Module a: 1 trait + 1 struct (abstractness = 0.5)
+        // Module b: 2 functions (abstractness = 0.0)
+        // Module c: 1 trait (abstractness = 1.0)
+        let mut modules = HashMap::new();
+        modules.insert(a.clone(), ModuleInfo {
+            path: a.clone(),
+            file_path: std::path::PathBuf::from("src/a.rs"),
+            items: vec![
+                ItemInfo { name: "FooTrait".to_owned(), kind: ItemKind::Trait, visibility: Visibility::Public, defined_in: a.clone() },
+                ItemInfo { name: "FooStruct".to_owned(), kind: ItemKind::Struct, visibility: Visibility::Public, defined_in: a.clone() },
+            ],
+            submodules: vec![],
+            dependencies: vec![],
+        });
+        modules.insert(b.clone(), ModuleInfo {
+            path: b.clone(),
+            file_path: std::path::PathBuf::from("src/b.rs"),
+            items: vec![
+                ItemInfo { name: "bar_fn".to_owned(), kind: ItemKind::Function, visibility: Visibility::Public, defined_in: b.clone() },
+                ItemInfo { name: "baz_fn".to_owned(), kind: ItemKind::Function, visibility: Visibility::Public, defined_in: b.clone() },
+            ],
+            submodules: vec![],
+            dependencies: vec![],
+        });
+        modules.insert(c.clone(), ModuleInfo {
+            path: c.clone(),
+            file_path: std::path::PathBuf::from("src/c.rs"),
+            items: vec![
+                ItemInfo { name: "BarTrait".to_owned(), kind: ItemKind::Trait, visibility: Visibility::Public, defined_in: c.clone() },
+            ],
+            submodules: vec![],
+            dependencies: vec![],
+        });
+
+        // b -> a, c -> a: Ca(a)=2, Ce(a)=0
+        // b -> a: Ce(b)=1, Ca(b)=0
+        // c -> a: Ce(c)=1, Ca(c)=0
+        let dependencies = vec![
+            Dependency { from: b.clone(), to: a.clone(), kind: DepKind::Use, item_name: None },
+            Dependency { from: c.clone(), to: a.clone(), kind: DepKind::Use, item_name: None },
+        ];
+
+        let resolved = ResolvedCrate { modules, dependencies };
+        let graph = crate::graph::DepGraph::module_graph(&resolved);
+        (graph, resolved)
+    }
+
+    #[test]
+    fn coupling_ca_ce() {
+        let (graph, resolved) = make_resolved_for_coupling();
+        let mm = compute_module_metrics(&graph, &resolved);
+
+        let a_metrics = mm.iter().find(|m| m.label.ends_with("::a")).unwrap();
+        let b_metrics = mm.iter().find(|m| m.label.ends_with("::b")).unwrap();
+
+        assert_eq!(a_metrics.ca, 2); // b and c depend on a
+        assert_eq!(a_metrics.ce, 0);
+        assert_eq!(b_metrics.ca, 0);
+        assert_eq!(b_metrics.ce, 1); // b depends on a
+    }
+
+    #[test]
+    fn coupling_instability() {
+        let (graph, resolved) = make_resolved_for_coupling();
+        let mm = compute_module_metrics(&graph, &resolved);
+
+        let a_metrics = mm.iter().find(|m| m.label.ends_with("::a")).unwrap();
+        let b_metrics = mm.iter().find(|m| m.label.ends_with("::b")).unwrap();
+
+        // a: I = 0/(2+0) = 0.0 (maximally stable)
+        assert!((a_metrics.instability.unwrap() - 0.0).abs() < 1e-9);
+        // b: I = 1/(0+1) = 1.0 (maximally unstable)
+        assert!((b_metrics.instability.unwrap() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn coupling_abstractness() {
+        let (graph, resolved) = make_resolved_for_coupling();
+        let mm = compute_module_metrics(&graph, &resolved);
+
+        let a_metrics = mm.iter().find(|m| m.label.ends_with("::a")).unwrap();
+        let b_metrics = mm.iter().find(|m| m.label.ends_with("::b")).unwrap();
+        let c_metrics = mm.iter().find(|m| m.label.ends_with("::c")).unwrap();
+
+        // a: 1 trait / 2 items = 0.5
+        assert!((a_metrics.abstractness.unwrap() - 0.5).abs() < 1e-9);
+        // b: 0 traits / 2 items = 0.0
+        assert!((b_metrics.abstractness.unwrap() - 0.0).abs() < 1e-9);
+        // c: 1 trait / 1 item = 1.0
+        assert!((c_metrics.abstractness.unwrap() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn coupling_distance_from_main_sequence() {
+        let (graph, resolved) = make_resolved_for_coupling();
+        let mm = compute_module_metrics(&graph, &resolved);
+
+        let a_metrics = mm.iter().find(|m| m.label.ends_with("::a")).unwrap();
+        // a: D = |A + I - 1| = |0.5 + 0.0 - 1| = 0.5
+        assert!((a_metrics.distance.unwrap() - 0.5).abs() < 1e-9);
+
+        let b_metrics = mm.iter().find(|m| m.label.ends_with("::b")).unwrap();
+        // b: D = |0.0 + 1.0 - 1| = 0.0 (on the main sequence)
+        assert!((b_metrics.distance.unwrap() - 0.0).abs() < 1e-9);
     }
 }
