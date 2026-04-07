@@ -13,6 +13,7 @@
 //! The determinant is computed via LU decomposition with partial pivoting,
 //! so no external linear algebra crate is needed.
 
+use petgraph::Direction;
 use petgraph::graph::DiGraph;
 use petgraph::visit::EdgeRef;
 
@@ -34,6 +35,24 @@ pub struct GraphMetrics {
     /// Ranges from 0.0 (tree-like) towards higher values (densely connected).
     /// `None` if the graph has fewer than 2 nodes.
     pub normalized_entropy: Option<f64>,
+    /// Number of connected components in the undirected interpretation.
+    pub component_count: usize,
+    /// Graph density: `edges / (n * (n - 1))` for directed graphs.
+    /// `None` if the graph has fewer than 2 nodes.
+    pub density: Option<f64>,
+    /// Node with the highest in-degree (most depended-upon). `None` if empty.
+    pub max_fan_in: Option<FanEntry>,
+    /// Node with the highest out-degree (most dependencies). `None` if empty.
+    pub max_fan_out: Option<FanEntry>,
+}
+
+/// A node label paired with its degree, used for fan-in/fan-out reporting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FanEntry {
+    /// Human-readable label for the node.
+    pub label: String,
+    /// The degree value (in-degree or out-degree).
+    pub degree: usize,
 }
 
 /// Compute structural metrics for a dependency graph.
@@ -59,12 +78,17 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
             node_count: n,
             edge_count: e,
             normalized_entropy: None,
+            component_count: n,
+            density: None,
+            max_fan_in: fan_in_out(dep_graph, true),
+            max_fan_out: fan_in_out(dep_graph, false),
         };
     }
 
     // Build undirected adjacency once, reuse for components + spanning trees.
     let adj = build_undirected_adj(g);
     let components = connected_components(n, &adj);
+    let component_count = components.len();
 
     // Compute per-component spanning tree counts and sum entropies.
     let mut total_entropy = 0.0_f64;
@@ -93,13 +117,51 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
         None
     };
 
+    let density = {
+        let max_edges = n * (n - 1); // directed graph max
+        if max_edges > 0 {
+            Some(e as f64 / max_edges as f64)
+        } else {
+            None
+        }
+    };
+
     GraphMetrics {
         spanning_tree_count: total_stc,
         entropy: total_entropy,
         node_count: n,
         edge_count: e,
         normalized_entropy: normalized,
+        component_count,
+        density,
+        max_fan_in: fan_in_out(dep_graph, true),
+        max_fan_out: fan_in_out(dep_graph, false),
     }
+}
+
+/// Find the node with the highest in-degree (`incoming = true`) or
+/// out-degree (`incoming = false`).
+fn fan_in_out(dep_graph: &DepGraph, incoming: bool) -> Option<FanEntry> {
+    let g = &dep_graph.graph;
+    let dir = if incoming {
+        Direction::Incoming
+    } else {
+        Direction::Outgoing
+    };
+
+    g.node_indices()
+        .map(|idx| {
+            let deg = g.edges_directed(idx, dir).count();
+            (idx, deg)
+        })
+        .max_by_key(|&(_, deg)| deg)
+        .map(|(idx, degree)| {
+            let label = match &g[idx] {
+                GraphNode::Module { path, .. } => path.to_string(),
+                GraphNode::Item { name, module, .. } => format!("{module}::{name}"),
+            };
+            FanEntry { label, degree }
+        })
 }
 
 /// Build a symmetric adjacency matrix from a directed graph.
@@ -393,5 +455,60 @@ mod tests {
         // [[3, 8], [4, 6]] → det = 3*6 - 8*4 = -14
         let mut m = vec![vec![3.0, 8.0], vec![4.0, 6.0]];
         assert!((det_lu(&mut m) - (-14.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn component_count_connected() {
+        // K3 is fully connected — 1 component.
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        let c = g.add_node(module_node("c"));
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(b, c, GraphEdge { kind: DepKind::Use, item_name: None });
+        let m = compute_metrics(&wrap(g));
+        assert_eq!(m.component_count, 1);
+    }
+
+    #[test]
+    fn component_count_disconnected() {
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        g.add_node(module_node("c")); // isolated
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        let m = compute_metrics(&wrap(g));
+        assert_eq!(m.component_count, 2);
+    }
+
+    #[test]
+    fn density_complete_graph() {
+        // K4: 6 directed edges (we add i->j for i<j), density = 6 / (4*3) = 0.5
+        let mut g = DiGraph::new();
+        let nodes: Vec<_> = (0..4)
+            .map(|i| g.add_node(module_node(&format!("n{i}"))))
+            .collect();
+        for i in 0..4 {
+            for j in (i + 1)..4 {
+                g.add_edge(nodes[i], nodes[j], GraphEdge { kind: DepKind::Use, item_name: None });
+            }
+        }
+        let m = compute_metrics(&wrap(g));
+        assert!((m.density.unwrap() - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fan_in_out_identification() {
+        // a -> b, c -> b: b has fan-in 2, a and c have fan-out 1.
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        let c = g.add_node(module_node("c"));
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(c, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        let m = compute_metrics(&wrap(g));
+        assert_eq!(m.max_fan_in.as_ref().unwrap().degree, 2);
+        assert!(m.max_fan_in.as_ref().unwrap().label.contains("b"));
+        assert_eq!(m.max_fan_out.as_ref().unwrap().degree, 1);
     }
 }

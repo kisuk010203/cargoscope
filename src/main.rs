@@ -58,6 +58,16 @@ fn main() -> anyhow::Result<()> {
             if let Some(norm) = metrics.normalized_entropy {
                 println!("Normalized entropy:  {:.4}", norm);
             }
+            println!("Connected components: {}", metrics.component_count);
+            if let Some(d) = metrics.density {
+                println!("Graph density:       {:.4}", d);
+            }
+            if let Some(ref fi) = metrics.max_fan_in {
+                println!("Max fan-in:          {} ({})", fi.degree, fi.label);
+            }
+            if let Some(ref fo) = metrics.max_fan_out {
+                println!("Max fan-out:         {} ({})", fo.degree, fo.label);
+            }
         }
     }
 
