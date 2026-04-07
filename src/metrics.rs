@@ -1176,7 +1176,7 @@ mod tests {
 
     #[test]
     fn god_module_flagged_when_fan_out_exceeds_threshold() {
-        use crate::types::{Dependency, ModuleInfo, Visibility};
+        use crate::types::{Dependency, ModuleInfo};
 
         // Module "hub" fans out to a, b, c, d, e (fan-out=5).
         // Modules a–e have fan-out=0. Mean fan-out ≈ 0.83, σ small → hub > mean+2σ.
@@ -1233,7 +1233,7 @@ mod tests {
 
     #[test]
     fn bottleneck_flagged_when_fan_in_exceeds_threshold() {
-        use crate::types::{Dependency, ModuleInfo, Visibility};
+        use crate::types::{Dependency, ModuleInfo};
 
         // Module "core" is depended on by a, b, c, d, e (fan-in=5).
         let core = ModulePath::from(vec!["crate".to_owned(), "core".to_owned()]);
@@ -1282,7 +1282,7 @@ mod tests {
 
     #[test]
     fn no_flags_when_uniform_distribution() {
-        use crate::types::{Dependency, ModuleInfo, Visibility};
+        use crate::types::{Dependency, ModuleInfo};
 
         // a -> b, b -> c: uniform fan-out/in, no flags
         let a = ModulePath::from(vec!["crate".to_owned(), "a".to_owned()]);
