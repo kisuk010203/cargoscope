@@ -315,6 +315,10 @@ pub struct ModuleMetrics {
     /// LCOM4: number of connected components among items within this module.
     /// 1 = cohesive, >1 = module may benefit from splitting.
     pub lcom4: usize,
+    /// Whether this module's fan-out exceeds mean + 2σ (potential god module).
+    pub is_god_module: bool,
+    /// Whether this module's fan-in exceeds mean + 2σ (critical bottleneck).
+    pub is_bottleneck: bool,
 }
 
 /// Compute per-module coupling metrics from the module-level graph and resolved crate.
@@ -405,12 +409,44 @@ pub fn compute_module_metrics(dep_graph: &DepGraph, resolved: &ResolvedCrate) ->
             fan_out,
             in_cycle: in_cycle.contains(&idx),
             lcom4,
+            is_god_module: false,
+            is_bottleneck: false,
         });
+    }
+
+    // Second pass: flag god modules (fan-out > mean+2σ) and bottlenecks (fan-in > mean+2σ).
+    if results.len() >= 2 {
+        let (fo_mean, fo_std) = mean_stddev(results.iter().map(|m| m.fan_out));
+        let (fi_mean, fi_std) = mean_stddev(results.iter().map(|m| m.fan_in));
+        let fo_threshold = fo_mean + 2.0 * fo_std;
+        let fi_threshold = fi_mean + 2.0 * fi_std;
+
+        for m in &mut results {
+            m.is_god_module = m.fan_out as f64 > fo_threshold && m.fan_out > 0;
+            m.is_bottleneck = m.fan_in as f64 > fi_threshold && m.fan_in > 0;
+        }
     }
 
     // Sort by label for stable output.
     results.sort_by(|a, b| a.label.cmp(&b.label));
     results
+}
+
+// ---------------------------------------------------------------------------
+// Statistical helpers
+// ---------------------------------------------------------------------------
+
+/// Compute mean and population standard deviation from an iterator of `usize` values.
+/// Returns `(0.0, 0.0)` if the iterator is empty.
+fn mean_stddev(values: impl Iterator<Item = usize>) -> (f64, f64) {
+    let vals: Vec<f64> = values.map(|v| v as f64).collect();
+    let n = vals.len();
+    if n == 0 {
+        return (0.0, 0.0);
+    }
+    let mean = vals.iter().sum::<f64>() / n as f64;
+    let variance = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64;
+    (mean, variance.sqrt())
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,6 +1067,152 @@ mod tests {
         let b_metrics = mm.iter().find(|m| m.label.ends_with("::b")).unwrap();
         // b: D = |0.0 + 1.0 - 1| = 0.0 (on the main sequence)
         assert!((b_metrics.distance.unwrap() - 0.0).abs() < 1e-9);
+    }
+
+    // -----------------------------------------------------------------------
+    // God module & bottleneck tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn god_module_flagged_when_fan_out_exceeds_threshold() {
+        use crate::types::{Dependency, ModuleInfo, Visibility};
+
+        // Module "hub" fans out to a, b, c, d, e (fan-out=5).
+        // Modules a–e have fan-out=0. Mean fan-out ≈ 0.83, σ small → hub > mean+2σ.
+        let hub = ModulePath::from(vec!["crate".to_owned(), "hub".to_owned()]);
+        let targets: Vec<ModulePath> = (b'a'..=b'e')
+            .map(|c| ModulePath::from(vec!["crate".to_owned(), String::from(c as char)]))
+            .collect();
+
+        let mut modules = HashMap::new();
+        modules.insert(hub.clone(), ModuleInfo {
+            path: hub.clone(),
+            file_path: std::path::PathBuf::from("src/hub.rs"),
+            items: vec![],
+            submodules: vec![],
+            dependencies: vec![],
+            item_connections: vec![],
+        });
+        for t in &targets {
+            modules.insert(t.clone(), ModuleInfo {
+                path: t.clone(),
+                file_path: std::path::PathBuf::from(format!("src/{}.rs", t.name())),
+                items: vec![],
+                submodules: vec![],
+                dependencies: vec![],
+                item_connections: vec![],
+            });
+        }
+
+        let dependencies: Vec<Dependency> = targets
+            .iter()
+            .map(|t| Dependency {
+                from: hub.clone(),
+                to: t.clone(),
+                kind: DepKind::Use,
+                item_name: None,
+            })
+            .collect();
+
+        let resolved = ResolvedCrate { modules, dependencies };
+        let graph = crate::graph::DepGraph::module_graph(&resolved);
+        let mm = compute_module_metrics(&graph, &resolved);
+
+        let hub_m = mm.iter().find(|m| m.label.contains("hub")).unwrap();
+        assert!(hub_m.is_god_module, "hub should be flagged as god module");
+        assert!(!hub_m.is_bottleneck);
+
+        // None of the targets should be god modules
+        for m in &mm {
+            if !m.label.contains("hub") {
+                assert!(!m.is_god_module, "{} should not be god module", m.label);
+            }
+        }
+    }
+
+    #[test]
+    fn bottleneck_flagged_when_fan_in_exceeds_threshold() {
+        use crate::types::{Dependency, ModuleInfo, Visibility};
+
+        // Module "core" is depended on by a, b, c, d, e (fan-in=5).
+        let core = ModulePath::from(vec!["crate".to_owned(), "core".to_owned()]);
+        let sources: Vec<ModulePath> = (b'a'..=b'e')
+            .map(|c| ModulePath::from(vec!["crate".to_owned(), String::from(c as char)]))
+            .collect();
+
+        let mut modules = HashMap::new();
+        modules.insert(core.clone(), ModuleInfo {
+            path: core.clone(),
+            file_path: std::path::PathBuf::from("src/core.rs"),
+            items: vec![],
+            submodules: vec![],
+            dependencies: vec![],
+            item_connections: vec![],
+        });
+        for s in &sources {
+            modules.insert(s.clone(), ModuleInfo {
+                path: s.clone(),
+                file_path: std::path::PathBuf::from(format!("src/{}.rs", s.name())),
+                items: vec![],
+                submodules: vec![],
+                dependencies: vec![],
+                item_connections: vec![],
+            });
+        }
+
+        let dependencies: Vec<Dependency> = sources
+            .iter()
+            .map(|s| Dependency {
+                from: s.clone(),
+                to: core.clone(),
+                kind: DepKind::Use,
+                item_name: None,
+            })
+            .collect();
+
+        let resolved = ResolvedCrate { modules, dependencies };
+        let graph = crate::graph::DepGraph::module_graph(&resolved);
+        let mm = compute_module_metrics(&graph, &resolved);
+
+        let core_m = mm.iter().find(|m| m.label.contains("core")).unwrap();
+        assert!(core_m.is_bottleneck, "core should be flagged as bottleneck");
+        assert!(!core_m.is_god_module);
+    }
+
+    #[test]
+    fn no_flags_when_uniform_distribution() {
+        use crate::types::{Dependency, ModuleInfo, Visibility};
+
+        // a -> b, b -> c: uniform fan-out/in, no flags
+        let a = ModulePath::from(vec!["crate".to_owned(), "a".to_owned()]);
+        let b = ModulePath::from(vec!["crate".to_owned(), "b".to_owned()]);
+        let c = ModulePath::from(vec!["crate".to_owned(), "c".to_owned()]);
+
+        let mut modules = HashMap::new();
+        for p in [&a, &b, &c] {
+            modules.insert(p.clone(), ModuleInfo {
+                path: p.clone(),
+                file_path: std::path::PathBuf::from("src/x.rs"),
+                items: vec![],
+                submodules: vec![],
+                dependencies: vec![],
+                item_connections: vec![],
+            });
+        }
+
+        let dependencies = vec![
+            Dependency { from: a.clone(), to: b.clone(), kind: DepKind::Use, item_name: None },
+            Dependency { from: b.clone(), to: c.clone(), kind: DepKind::Use, item_name: None },
+        ];
+
+        let resolved = ResolvedCrate { modules, dependencies };
+        let graph = crate::graph::DepGraph::module_graph(&resolved);
+        let mm = compute_module_metrics(&graph, &resolved);
+
+        for m in &mm {
+            assert!(!m.is_god_module, "{} should not be god module", m.label);
+            assert!(!m.is_bottleneck, "{} should not be bottleneck", m.label);
+        }
     }
 
     // -----------------------------------------------------------------------
