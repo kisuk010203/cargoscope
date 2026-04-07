@@ -208,4 +208,16 @@ fn print_report(
     }
 
     println!("Health score (AHS):  {:.4} (0=healthy, 1=unhealthy)", ahs);
+
+    // --- Refactoring suggestions ---
+    let suggestions = dep_graph_gen::metrics::generate_suggestions(
+        &graph_metrics, &cycle_metrics, &module_metrics, ahs,
+    );
+    if !suggestions.is_empty() {
+        println!("\n--- Refactoring Suggestions ({}) ---", suggestions.len());
+        for s in &suggestions {
+            let module_str = s.module.as_deref().unwrap_or("(crate-wide)");
+            println!("  [{:>4}] {:<12} {} — {}", s.severity, s.category, module_str, s.description);
+        }
+    }
 }

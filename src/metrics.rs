@@ -723,18 +723,18 @@ pub fn generate_suggestions(
         });
     }
 
-    if let Some(t) = graph_metrics.tangling {
-        if t > 0.9 {
-            suggestions.push(Suggestion {
-                severity: Severity::Medium,
-                module: None,
-                category: "encapsulation".to_owned(),
-                description: format!(
-                    "Tangling index is {t:.2} — nearly all dependencies cross module boundaries. \
-                     Consider introducing facade modules or re-exporting public APIs to reduce coupling."
-                ),
-            });
-        }
+    if let Some(t) = graph_metrics.tangling
+        && t > 0.9
+    {
+        suggestions.push(Suggestion {
+            severity: Severity::Medium,
+            module: None,
+            category: "encapsulation".to_owned(),
+            description: format!(
+                "Tangling index is {t:.2} — nearly all dependencies cross module boundaries. \
+                 Consider introducing facade modules or re-exporting public APIs to reduce coupling."
+            ),
+        });
     }
 
     if cycle_metrics.cycle_count > 0 {
@@ -838,19 +838,19 @@ pub fn generate_suggestions(
         }
 
         // High distance from main sequence
-        if let Some(d) = m.distance {
-            if d > 0.7 {
-                suggestions.push(Suggestion {
-                    severity: Severity::Low,
-                    module: Some(m.label.clone()),
-                    category: "balance".to_owned(),
-                    description: format!(
-                        "Distance from main sequence is {d:.2}. \
-                         This module's abstractness/instability balance is off — \
-                         review whether it needs more abstractions or fewer dependencies."
-                    ),
-                });
-            }
+        if let Some(d) = m.distance
+            && d > 0.7
+        {
+            suggestions.push(Suggestion {
+                severity: Severity::Low,
+                module: Some(m.label.clone()),
+                category: "balance".to_owned(),
+                description: format!(
+                    "Distance from main sequence is {d:.2}. \
+                     This module's abstractness/instability balance is off — \
+                     review whether it needs more abstractions or fewer dependencies."
+                ),
+            });
         }
 
         // Cycle participant
