@@ -24,26 +24,26 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("--metrics cannot be combined with --dot (use --json --metrics instead)");
     }
 
-    let resolved = dep_graph_gen::analyze_crate(&manifest_path)?;
-    let graph = dep_graph_gen::graph::DepGraph::module_graph(&resolved);
+    let resolved = cargoscope::analyze_crate(&manifest_path)?;
+    let graph = cargoscope::graph::DepGraph::module_graph(&resolved);
 
     match format {
         "dot" => {
-            let module_metrics = dep_graph_gen::metrics::compute_module_metrics(&graph, &resolved);
-            print!("{}", dep_graph_gen::export::to_dot_colored_string(&graph, &module_metrics));
+            let module_metrics = cargoscope::metrics::compute_module_metrics(&graph, &resolved);
+            print!("{}", cargoscope::export::to_dot_colored_string(&graph, &module_metrics));
         }
         "json" => {
             if show_metrics {
-                print!("{}", dep_graph_gen::export::to_json_with_metrics_string(&graph));
+                print!("{}", cargoscope::export::to_json_with_metrics_string(&graph));
             } else {
-                print!("{}", dep_graph_gen::export::to_json_string(&graph));
+                print!("{}", cargoscope::export::to_json_string(&graph));
             }
         }
         _ if show_report => {
             print_report(&graph, &resolved);
         }
         _ if show_metrics => {
-            let metrics = dep_graph_gen::metrics::compute_metrics(&graph);
+            let metrics = cargoscope::metrics::compute_metrics(&graph);
             println!("Graph: {} nodes, {} edges", metrics.node_count, metrics.edge_count);
             println!("Connected components: {}", metrics.component_count);
             if let Some(d) = metrics.density {
@@ -87,7 +87,7 @@ fn main() -> anyhow::Result<()> {
 
             println!("\nGraph: {} nodes, {} edges", graph.node_count(), graph.edge_count());
 
-            let metrics = dep_graph_gen::metrics::compute_metrics(&graph);
+            let metrics = cargoscope::metrics::compute_metrics(&graph);
             println!("\nEntropy (Kirchhoff): {:.4}", metrics.entropy);
             println!("Spanning tree count: {:.0}", metrics.spanning_tree_count);
             if let Some(norm) = metrics.normalized_entropy {
@@ -110,18 +110,18 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn print_report(
-    graph: &dep_graph_gen::graph::DepGraph,
-    resolved: &dep_graph_gen::resolve::ResolvedCrate,
+    graph: &cargoscope::graph::DepGraph,
+    resolved: &cargoscope::resolve::ResolvedCrate,
 ) {
-    let graph_metrics = dep_graph_gen::metrics::compute_metrics(graph);
-    let cycle_metrics = dep_graph_gen::metrics::compute_cycle_metrics(graph);
-    let module_metrics = dep_graph_gen::metrics::compute_module_metrics(graph, resolved);
+    let graph_metrics = cargoscope::metrics::compute_metrics(graph);
+    let cycle_metrics = cargoscope::metrics::compute_cycle_metrics(graph);
+    let module_metrics = cargoscope::metrics::compute_module_metrics(graph, resolved);
 
-    let ahs = dep_graph_gen::metrics::compute_ahs(
+    let ahs = cargoscope::metrics::compute_ahs(
         &graph_metrics,
         &cycle_metrics,
         &module_metrics,
-        &dep_graph_gen::metrics::AhsWeights::default(),
+        &cargoscope::metrics::AhsWeights::default(),
     );
 
     // --- Per-module table ---
@@ -210,7 +210,7 @@ fn print_report(
     println!("Health score (AHS):  {:.4} (0=healthy, 1=unhealthy)", ahs);
 
     // --- Refactoring suggestions ---
-    let suggestions = dep_graph_gen::metrics::generate_suggestions(
+    let suggestions = cargoscope::metrics::generate_suggestions(
         &graph_metrics, &cycle_metrics, &module_metrics, ahs,
     );
     if !suggestions.is_empty() {

@@ -1,6 +1,6 @@
 ---
 name: analyze
-description: Analyze a target Rust repository and generate its dependency graph with metrics. Use when the user wants to run dep-graph-gen against a codebase.
+description: Analyze a target Rust repository and generate its dependency graph with metrics. Use when the user wants to run cargoscope against a codebase.
 argument-hint: "[path-to-rust-repo]"
 allowed-tools: "Bash Read Grep Glob"
 ---
@@ -12,7 +12,7 @@ Analyze the Rust repository at `$ARGUMENTS` (defaults to current directory if em
 ## Steps
 
 1. **Validate target** — confirm the path contains a valid `Cargo.toml`.
-2. **Run dep-graph-gen**
+2. **Run cargoscope**
    ```bash
    cargo run -- $ARGUMENTS
    ```

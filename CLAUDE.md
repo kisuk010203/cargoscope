@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-dep-graph-gen — a Rust project (edition 2024) for generating dependency graphs.
+cargoscope — a Rust project (edition 2024) for generating dependency graphs.
 
 ## Build & Test Commands
 

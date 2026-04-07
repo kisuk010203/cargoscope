@@ -1,4 +1,4 @@
-# PLAN.md — dep-graph-gen
+# PLAN.md — cargoscope
 
 ## Vision
 

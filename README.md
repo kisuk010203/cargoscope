@@ -1,4 +1,4 @@
-# dep-graph-gen
+# cargoscope
 
 A Rust tool that statically analyzes Rust crates and workspaces to generate module-level dependency graphs. It parses your source code (no compilation needed), resolves `use` statements across modules and crates, and exports the result as **DOT** (Graphviz), **JSON**, or a **text summary**.
 
@@ -17,7 +17,7 @@ cargo build --release
 ## Usage
 
 ```bash
-dep-graph-gen [OPTIONS] <path/to/Cargo.toml>
+cargoscope [OPTIONS] <path/to/Cargo.toml>
 ```
 
 If no path is given, it defaults to `Cargo.toml` in the current directory.
@@ -35,14 +35,14 @@ If no path is given, it defaults to `Cargo.toml` in the current directory.
 **Text summary:**
 
 ```bash
-dep-graph-gen path/to/Cargo.toml
+cargoscope path/to/Cargo.toml
 ```
 
 **Generate and render a visual graph (requires [Graphviz](https://graphviz.org/)):**
 
 ```bash
 # SVG (best for browsers and docs)
-dep-graph-gen --dot path/to/Cargo.toml > deps.dot
+cargoscope --dot path/to/Cargo.toml > deps.dot
 dot -Tsvg deps.dot -o deps.svg
 
 # PNG
@@ -55,7 +55,7 @@ open deps.svg
 **JSON export (for custom tooling):**
 
 ```bash
-dep-graph-gen --json path/to/Cargo.toml > deps.json
+cargoscope --json path/to/Cargo.toml > deps.json
 ```
 
 ## Workspace Support

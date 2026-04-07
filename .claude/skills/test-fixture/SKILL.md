@@ -1,6 +1,6 @@
 ---
 name: test-fixture
-description: Create or manage test fixture Rust projects used for integration testing dep-graph-gen. Use when adding test cases or debugging parser output against known code structures.
+description: Create or manage test fixture Rust projects used for integration testing cargoscope. Use when adding test cases or debugging parser output against known code structures.
 allowed-tools: "Bash Read Write Glob"
 ---
 

@@ -1,6 +1,6 @@
 # Metrics Reference
 
-dep-graph-gen computes structural metrics at three levels: **graph-wide**, **per-module**, and a **composite health score**. All metrics are available via `--report` and `--json --metrics`.
+cargoscope computes structural metrics at three levels: **graph-wide**, **per-module**, and a **composite health score**. All metrics are available via `--report` and `--json --metrics`.
 
 ---
 
