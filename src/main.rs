@@ -18,6 +18,10 @@ fn main() -> anyhow::Result<()> {
         i += 1;
     }
 
+    if show_metrics && format == "dot" {
+        anyhow::bail!("--metrics cannot be combined with --dot (use --json --metrics instead)");
+    }
+
     let resolved = dep_graph_gen::analyze_crate(&manifest_path)?;
     let graph = dep_graph_gen::graph::DepGraph::module_graph(&resolved);
 
