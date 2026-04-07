@@ -59,6 +59,9 @@ pub struct GraphMetrics {
     pub max_depth: usize,
     /// Maximum number of nodes at any single depth level (BFS layers from roots).
     pub max_width: usize,
+    /// Tangling index: cross_module_edges / total_edges. High = poor encapsulation.
+    /// `None` if the graph has no edges.
+    pub tangling: Option<f64>,
 }
 
 /// A node label paired with its degree, used for fan-in/fan-out reporting.
@@ -99,6 +102,7 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
             max_fan_out: fan_in_out(dep_graph, false),
             max_depth: 0,
             max_width: n.min(1),
+            tangling: None,
         };
     }
 
@@ -144,6 +148,7 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
     };
 
     let (max_depth, max_width) = compute_depth_width(g);
+    let tangling = compute_tangling(g);
 
     GraphMetrics {
         spanning_tree_count: total_stc,
@@ -157,6 +162,7 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
         max_fan_out: fan_in_out(dep_graph, false),
         max_depth,
         max_width,
+        tangling,
     }
 }
 
@@ -248,6 +254,37 @@ fn compute_depth_width(g: &DiGraph<GraphNode, GraphEdge>) -> (usize, usize) {
     let max_width = width_at.values().copied().max().unwrap_or(0);
 
     (max_depth, max_width)
+}
+
+// ---------------------------------------------------------------------------
+// Tangling index
+// ---------------------------------------------------------------------------
+
+/// Compute tangling index: fraction of edges that cross module boundaries.
+///
+/// For each directed edge, extract the module of source and target nodes.
+/// If both endpoints are `Module` nodes with different paths, the edge is
+/// cross-module. For `Item` nodes the owning module is used.
+/// Returns `None` if the graph has no edges.
+fn compute_tangling(g: &DiGraph<GraphNode, GraphEdge>) -> Option<f64> {
+    let total = g.edge_count();
+    if total == 0 {
+        return None;
+    }
+
+    let module_of = |idx: petgraph::graph::NodeIndex| -> &ModulePath {
+        match &g[idx] {
+            GraphNode::Module { path, .. } => path,
+            GraphNode::Item { module, .. } => module,
+        }
+    };
+
+    let cross = g
+        .edge_references()
+        .filter(|e| module_of(e.source()) != module_of(e.target()))
+        .count();
+
+    Some(cross as f64 / total as f64)
 }
 
 // ---------------------------------------------------------------------------
@@ -1045,6 +1082,79 @@ mod tests {
         let m = compute_metrics(&wrap(g));
         assert_eq!(m.max_depth, 1);
         assert_eq!(m.max_width, 3);
+    }
+
+    // -----------------------------------------------------------------------
+    // Tangling tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn tangling_no_edges() {
+        let mut g = DiGraph::new();
+        g.add_node(module_node("a"));
+        g.add_node(module_node("b"));
+        let m = compute_metrics(&wrap(g));
+        assert!(m.tangling.is_none());
+    }
+
+    #[test]
+    fn tangling_all_cross_module() {
+        // Module graph: a -> b, all edges cross modules → tangling = 1.0
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        let m = compute_metrics(&wrap(g));
+        assert!((m.tangling.unwrap() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tangling_self_edges_are_intra_module() {
+        // Items in the same module connected → tangling = 0.0
+        let mod_path = ModulePath::from(vec!["crate".to_owned(), "foo".to_owned()]);
+        let mut g = DiGraph::new();
+        let item_a = g.add_node(GraphNode::Item {
+            name: "A".to_owned(),
+            kind: ItemKind::Struct,
+            module: mod_path.clone(),
+        });
+        let item_b = g.add_node(GraphNode::Item {
+            name: "B".to_owned(),
+            kind: ItemKind::Function,
+            module: mod_path.clone(),
+        });
+        g.add_edge(item_a, item_b, GraphEdge { kind: DepKind::Calls, item_name: None });
+        let m = compute_metrics(&wrap(g));
+        assert!((m.tangling.unwrap() - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tangling_mixed() {
+        // 2 edges: 1 intra-module, 1 cross-module → tangling = 0.5
+        let mod_a = ModulePath::from(vec!["crate".to_owned(), "a".to_owned()]);
+        let mod_b = ModulePath::from(vec!["crate".to_owned(), "b".to_owned()]);
+        let mut g = DiGraph::new();
+        let item_a1 = g.add_node(GraphNode::Item {
+            name: "A1".to_owned(),
+            kind: ItemKind::Struct,
+            module: mod_a.clone(),
+        });
+        let item_a2 = g.add_node(GraphNode::Item {
+            name: "A2".to_owned(),
+            kind: ItemKind::Function,
+            module: mod_a.clone(),
+        });
+        let item_b1 = g.add_node(GraphNode::Item {
+            name: "B1".to_owned(),
+            kind: ItemKind::Struct,
+            module: mod_b.clone(),
+        });
+        // Intra-module edge
+        g.add_edge(item_a1, item_a2, GraphEdge { kind: DepKind::Calls, item_name: None });
+        // Cross-module edge
+        g.add_edge(item_a1, item_b1, GraphEdge { kind: DepKind::Use, item_name: None });
+        let m = compute_metrics(&wrap(g));
+        assert!((m.tangling.unwrap() - 0.5).abs() < 1e-9);
     }
 
     // -----------------------------------------------------------------------
