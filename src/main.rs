@@ -29,7 +29,8 @@ fn main() -> anyhow::Result<()> {
 
     match format {
         "dot" => {
-            print!("{}", dep_graph_gen::export::to_dot_string(&graph));
+            let module_metrics = dep_graph_gen::metrics::compute_module_metrics(&graph, &resolved);
+            print!("{}", dep_graph_gen::export::to_dot_colored_string(&graph, &module_metrics));
         }
         "json" => {
             if show_metrics {
