@@ -147,6 +147,41 @@ pub fn resolve_with_crate_names(
             .map(|decl| mod_path.child(&decl.name))
             .collect();
 
+        // --- Build intra-module item connections for LCOM4 ---
+        let item_names: HashSet<&str> = extraction
+            .items
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect();
+        let mut item_connections: Vec<(String, String)> = Vec::new();
+
+        for impl_block in &extraction.impl_blocks {
+            let st = &impl_block.self_type;
+            if item_names.contains(st.as_str()) {
+                for method in &impl_block.methods {
+                    if item_names.contains(method.as_str()) {
+                        item_connections.push((st.clone(), method.clone()));
+                    }
+                }
+                if let Some(trait_segs) = &impl_block.trait_path
+                    && let Some(trait_name) = trait_segs.last()
+                    && item_names.contains(trait_name.as_str())
+                {
+                    item_connections.push((st.clone(), trait_name.clone()));
+                }
+            }
+        }
+
+        for call in &extraction.call_exprs {
+            if let Some(callee_name) = call.callee.last()
+                && item_names.contains(call.in_function.as_str())
+                && item_names.contains(callee_name.as_str())
+                && call.in_function != *callee_name
+            {
+                item_connections.push((call.in_function.clone(), callee_name.clone()));
+            }
+        }
+
         all_deps.extend(module_deps.clone());
 
         modules.insert(
@@ -157,6 +192,7 @@ pub fn resolve_with_crate_names(
                 items: extraction.items.clone(),
                 submodules,
                 dependencies: module_deps,
+                item_connections,
             },
         );
     }

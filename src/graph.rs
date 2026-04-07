@@ -176,6 +176,7 @@ mod tests {
             items,
             submodules: vec![],
             dependencies: vec![],
+            item_connections: vec![],
         }
     }
 

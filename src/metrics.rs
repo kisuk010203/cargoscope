@@ -201,6 +201,9 @@ pub struct ModuleMetrics {
     pub fan_out: usize,
     /// Whether this module participates in a dependency cycle.
     pub in_cycle: bool,
+    /// LCOM4: number of connected components among items within this module.
+    /// 1 = cohesive, >1 = module may benefit from splitting.
+    pub lcom4: usize,
 }
 
 /// Compute per-module coupling metrics from the module-level graph and resolved crate.
@@ -274,6 +277,12 @@ pub fn compute_module_metrics(dep_graph: &DepGraph, resolved: &ResolvedCrate) ->
             _ => None,
         };
 
+        let lcom4 = resolved
+            .modules
+            .get(mod_path)
+            .map(|mi| compute_lcom4(&mi.items, &mi.item_connections))
+            .unwrap_or(0);
+
         results.push(ModuleMetrics {
             label,
             ca,
@@ -284,12 +293,72 @@ pub fn compute_module_metrics(dep_graph: &DepGraph, resolved: &ResolvedCrate) ->
             fan_in,
             fan_out,
             in_cycle: in_cycle.contains(&idx),
+            lcom4,
         });
     }
 
     // Sort by label for stable output.
     results.sort_by(|a, b| a.label.cmp(&b.label));
     results
+}
+
+// ---------------------------------------------------------------------------
+// LCOM4 (Lack of Cohesion of Methods, variant 4)
+// ---------------------------------------------------------------------------
+
+/// Compute LCOM4 for a single module: the number of connected components
+/// among items, where items are connected by intra-module references
+/// (impl blocks, trait impls, function calls).
+///
+/// LCOM4 = 1 means the module is cohesive; LCOM4 > 1 suggests splitting.
+/// Returns 0 for modules with no items.
+fn compute_lcom4(items: &[crate::types::ItemInfo], connections: &[(String, String)]) -> usize {
+    let n = items.len();
+    if n == 0 {
+        return 0;
+    }
+
+    let name_to_idx: HashMap<&str, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| (item.name.as_str(), i))
+        .collect();
+
+    // Union-Find
+    let mut parent: Vec<usize> = (0..n).collect();
+
+    fn find(parent: &mut [usize], x: usize) -> usize {
+        let mut root = x;
+        while parent[root] != root {
+            root = parent[root];
+        }
+        // Path compression
+        let mut cur = x;
+        while cur != root {
+            let next = parent[cur];
+            parent[cur] = root;
+            cur = next;
+        }
+        root
+    }
+
+    for (a, b) in connections {
+        if let (Some(&ia), Some(&ib)) = (name_to_idx.get(a.as_str()), name_to_idx.get(b.as_str()))
+        {
+            let ra = find(&mut parent, ia);
+            let rb = find(&mut parent, ib);
+            if ra != rb {
+                parent[ra] = rb;
+            }
+        }
+    }
+
+    // Count unique roots
+    let mut roots: HashSet<usize> = HashSet::new();
+    for i in 0..n {
+        roots.insert(find(&mut parent, i));
+    }
+    roots.len()
 }
 
 // ---------------------------------------------------------------------------
@@ -472,7 +541,7 @@ fn det_lu(matrix: &mut [Vec<f64>]) -> f64 {
 mod tests {
     use super::*;
     use crate::graph::{DepGraph, GraphEdge, GraphNode};
-    use crate::types::{DepKind, ModulePath};
+    use crate::types::{DepKind, ItemInfo, ItemKind, ModulePath};
     use petgraph::graph::DiGraph;
     use std::collections::HashMap;
 
@@ -757,6 +826,7 @@ mod tests {
             ],
             submodules: vec![],
             dependencies: vec![],
+            item_connections: vec![],
         });
         modules.insert(b.clone(), ModuleInfo {
             path: b.clone(),
@@ -767,6 +837,7 @@ mod tests {
             ],
             submodules: vec![],
             dependencies: vec![],
+            item_connections: vec![],
         });
         modules.insert(c.clone(), ModuleInfo {
             path: c.clone(),
@@ -776,6 +847,7 @@ mod tests {
             ],
             submodules: vec![],
             dependencies: vec![],
+            item_connections: vec![],
         });
 
         // b -> a, c -> a: Ca(a)=2, Ce(a)=0
@@ -848,5 +920,83 @@ mod tests {
         let b_metrics = mm.iter().find(|m| m.label.ends_with("::b")).unwrap();
         // b: D = |0.0 + 1.0 - 1| = 0.0 (on the main sequence)
         assert!((b_metrics.distance.unwrap() - 0.0).abs() < 1e-9);
+    }
+
+    // -----------------------------------------------------------------------
+    // LCOM4 tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn lcom4_empty_module() {
+        assert_eq!(compute_lcom4(&[], &[]), 0);
+    }
+
+    #[test]
+    fn lcom4_single_item() {
+        let items = vec![
+            ItemInfo {
+                name: "Foo".to_owned(),
+                kind: ItemKind::Struct,
+                visibility: crate::types::Visibility::Public,
+                defined_in: ModulePath::from(["crate", "m"]),
+            },
+        ];
+        assert_eq!(compute_lcom4(&items, &[]), 1);
+    }
+
+    #[test]
+    fn lcom4_two_unrelated_items() {
+        let m = ModulePath::from(["crate", "m"]);
+        let items = vec![
+            ItemInfo { name: "Foo".to_owned(), kind: ItemKind::Struct, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+            ItemInfo { name: "Bar".to_owned(), kind: ItemKind::Struct, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+        ];
+        // No connections → 2 components
+        assert_eq!(compute_lcom4(&items, &[]), 2);
+    }
+
+    #[test]
+    fn lcom4_connected_items() {
+        let m = ModulePath::from(["crate", "m"]);
+        let items = vec![
+            ItemInfo { name: "Foo".to_owned(), kind: ItemKind::Struct, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+            ItemInfo { name: "bar_fn".to_owned(), kind: ItemKind::Function, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+        ];
+        // Foo connected to bar_fn via impl block → 1 component
+        let connections = vec![("Foo".to_owned(), "bar_fn".to_owned())];
+        assert_eq!(compute_lcom4(&items, &connections), 1);
+    }
+
+    #[test]
+    fn lcom4_transitive_connection() {
+        let m = ModulePath::from(["crate", "m"]);
+        let items = vec![
+            ItemInfo { name: "A".to_owned(), kind: ItemKind::Struct, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+            ItemInfo { name: "B".to_owned(), kind: ItemKind::Function, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+            ItemInfo { name: "C".to_owned(), kind: ItemKind::Function, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+        ];
+        // A-B connected, B-C connected → all in one component
+        let connections = vec![
+            ("A".to_owned(), "B".to_owned()),
+            ("B".to_owned(), "C".to_owned()),
+        ];
+        assert_eq!(compute_lcom4(&items, &connections), 1);
+    }
+
+    #[test]
+    fn lcom4_two_clusters() {
+        let m = ModulePath::from(["crate", "m"]);
+        let items = vec![
+            ItemInfo { name: "A".to_owned(), kind: ItemKind::Struct, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+            ItemInfo { name: "B".to_owned(), kind: ItemKind::Function, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+            ItemInfo { name: "C".to_owned(), kind: ItemKind::Struct, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+            ItemInfo { name: "D".to_owned(), kind: ItemKind::Function, visibility: crate::types::Visibility::Public, defined_in: m.clone() },
+        ];
+        // A-B connected, C-D connected → 2 components
+        let connections = vec![
+            ("A".to_owned(), "B".to_owned()),
+            ("C".to_owned(), "D".to_owned()),
+        ];
+        assert_eq!(compute_lcom4(&items, &connections), 2);
     }
 }

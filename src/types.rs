@@ -132,6 +132,9 @@ pub struct ModuleInfo {
     pub items: Vec<ItemInfo>,
     pub submodules: Vec<ModulePath>,
     pub dependencies: Vec<Dependency>,
+    /// Pairs of item names within this module that reference each other.
+    /// Used to compute LCOM4 (cohesion via connected components).
+    pub item_connections: Vec<(String, String)>,
 }
 
 /// A `use` import as extracted from AST, before resolution.
