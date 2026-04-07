@@ -1,1 +1,4 @@
 /target
+.omc/**
+.vscode/**
+.claude/settings.local.json
