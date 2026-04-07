@@ -2,3 +2,5 @@
 .omc/**
 .vscode/**
 .claude/settings.local.json
+**/*.dot
+**/*.png
