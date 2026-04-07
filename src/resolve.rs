@@ -15,9 +15,19 @@ pub struct ResolvedCrate {
 ///
 /// `module_files`  – maps each known module path to its source file.
 /// `extractions`   – raw AST extraction results keyed by module path.
+/// `crate_names`   – set of workspace crate names for cross-crate resolution.
 pub fn resolve(
     module_files: &HashMap<ModulePath, PathBuf>,
     extractions: &HashMap<ModulePath, ExtractionResult>,
+) -> Result<ResolvedCrate> {
+    resolve_with_crate_names(module_files, extractions, &HashSet::new())
+}
+
+/// Resolve with awareness of workspace crate names for cross-crate imports.
+pub fn resolve_with_crate_names(
+    module_files: &HashMap<ModulePath, PathBuf>,
+    extractions: &HashMap<ModulePath, ExtractionResult>,
+    _crate_names: &HashSet<String>,
 ) -> Result<ResolvedCrate> {
     let known_modules: HashSet<ModulePath> = module_files.keys().cloned().collect();
 
@@ -188,9 +198,12 @@ pub fn resolve_path(
     let first = segments[0].as_str();
     let rest = &segments[1..];
 
+    // Find the crate root for the source module (first segment of its path).
+    let source_crate_root = source_module.0.first().cloned().unwrap_or_default();
+
     let base: ModulePath = match first {
-        // `crate::…` — already absolute; rebuild with the "crate" root.
-        "crate" => ModulePath::root(),
+        // `crate::…` — resolve to the source module's crate root.
+        "crate" => ModulePath::crate_root(&source_crate_root),
 
         // `self::…` — current module.
         "self" => source_module.clone(),
@@ -198,20 +211,25 @@ pub fn resolve_path(
         // `super::…` — parent module; bail if already at root.
         "super" => source_module.parent()?,
 
-        // Anything else: could be an external crate name or a bare child module.
-        // Only treat as intra-crate if `crate::<first>` is itself a known module
-        // (or a prefix of one), to avoid matching `crate` root for external crates.
-        _ => {
-            let crate_first = ModulePath(vec!["crate".to_owned(), first.to_owned()]);
-            // Guard: `crate::<first>` must be a known module (not just `crate`).
+        // Could be a workspace crate name or an external crate.
+        other => {
+            // Check if it's a known workspace crate root
+            let as_crate_root = ModulePath::crate_root(other);
+            if known_modules.contains(&as_crate_root) {
+                // It's a workspace crate — treat the full path as absolute
+                return longest_prefix_match(segments, known_modules);
+            }
+
+            // Otherwise try as a child of the current crate
+            let crate_first = ModulePath(vec![source_crate_root.clone(), other.to_owned()]);
             if !known_modules.contains(&crate_first)
                 && !known_modules.iter().any(|m| {
-                    m.0.len() > 2 && m.0[0] == "crate" && m.0[1] == first
+                    m.0.len() > 2 && m.0[0] == source_crate_root && m.0[1] == other
                 })
             {
                 return None;
             }
-            let full: Vec<String> = std::iter::once("crate".to_owned())
+            let full: Vec<String> = std::iter::once(source_crate_root)
                 .chain(segments.iter().cloned())
                 .collect();
             return longest_prefix_match(&full, known_modules);

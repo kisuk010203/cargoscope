@@ -12,6 +12,51 @@ pub struct CrateLayout {
     pub edition: String,
 }
 
+/// Result of discovering all crates in a workspace (or a single crate).
+pub struct WorkspaceLayout {
+    /// All crates discovered, keyed by package name.
+    pub crates: HashMap<String, CrateLayout>,
+    /// Workspace-internal dependency edges: (from_crate, to_crate).
+    pub crate_deps: Vec<(String, String)>,
+}
+
+/// Discover all crates in a workspace (or single crate) and their inter-crate dependencies.
+pub fn discover_workspace(manifest_path: &Path) -> Result<WorkspaceLayout> {
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .manifest_path(manifest_path)
+        .exec()?;
+
+    let workspace_members: std::collections::HashSet<&cargo_metadata::PackageId> =
+        metadata.workspace_members.iter().collect();
+
+    let workspace_packages: Vec<&cargo_metadata::Package> = metadata
+        .packages
+        .iter()
+        .filter(|p| workspace_members.contains(&p.id))
+        .collect();
+
+    // Build name->package mapping for resolving path deps
+    let name_set: std::collections::HashSet<String> =
+        workspace_packages.iter().map(|p| p.name.clone()).collect();
+
+    let mut crates = HashMap::new();
+    let mut crate_deps = Vec::new();
+
+    for package in &workspace_packages {
+        let layout = discover_package(package)?;
+        crates.insert(package.name.clone(), layout);
+
+        // Track workspace-internal dependencies
+        for dep in &package.dependencies {
+            if name_set.contains(&dep.name) {
+                crate_deps.push((package.name.clone(), dep.name.clone()));
+            }
+        }
+    }
+
+    Ok(WorkspaceLayout { crates, crate_deps })
+}
+
 /// Entry point: discover all modules in a crate.
 /// `manifest_path` must point to a `Cargo.toml` file.
 pub fn discover_crate(manifest_path: &Path) -> Result<CrateLayout> {
@@ -22,15 +67,18 @@ pub fn discover_crate(manifest_path: &Path) -> Result<CrateLayout> {
     let package = metadata
         .root_package()
         .ok_or_else(|| {
-            // Construct a synthetic error: no root package means metadata is workspace-only.
-            // We reuse UnresolvedModule with a synthetic path to keep Error variants minimal.
             Error::UnresolvedModule(ModulePath::root())
         })?;
 
+    let layout = discover_package(package)?;
+    Ok(layout)
+}
+
+/// Discover modules for a single package (used both by `discover_crate` and `discover_workspace`).
+fn discover_package(package: &cargo_metadata::Package) -> Result<CrateLayout> {
     let name = package.name.clone();
     let edition = format!("{}", package.edition);
 
-    // Prefer lib.rs, fall back to main.rs.
     let src_dir = package
         .manifest_path
         .parent()
@@ -47,13 +95,10 @@ pub fn discover_crate(manifest_path: &Path) -> Result<CrateLayout> {
         }
     };
 
-    let root_module = ModulePath::root();
+    let root_module = ModulePath::crate_root(&name);
     let mut modules: HashMap<ModulePath, PathBuf> = HashMap::new();
 
-    // Seed with the crate root.
     modules.insert(root_module.clone(), root_file.clone());
-
-    // Recurse from the root file.
     visit_file(&root_file, &root_module, &mut modules)?;
 
     Ok(CrateLayout {

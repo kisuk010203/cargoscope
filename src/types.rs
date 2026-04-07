@@ -10,6 +10,11 @@ impl ModulePath {
         Self(vec!["crate".to_owned()])
     }
 
+    /// Create a root module path for a named crate (used in workspace analysis).
+    pub fn crate_root(name: impl Into<String>) -> Self {
+        Self(vec![name.into()])
+    }
+
     pub fn child(&self, name: impl Into<String>) -> Self {
         let mut segments = self.0.clone();
         segments.push(name.into());
