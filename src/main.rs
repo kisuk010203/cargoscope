@@ -51,6 +51,13 @@ fn main() -> anyhow::Result<()> {
             }
 
             println!("\nGraph: {} nodes, {} edges", graph.node_count(), graph.edge_count());
+
+            let metrics = dep_graph_gen::metrics::compute_metrics(&graph);
+            println!("\nEntropy (Kirchhoff): {:.4}", metrics.entropy);
+            println!("Spanning tree count: {:.0}", metrics.spanning_tree_count);
+            if let Some(norm) = metrics.normalized_entropy {
+                println!("Normalized entropy:  {:.4}", norm);
+            }
         }
     }
 
