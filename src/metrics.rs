@@ -244,9 +244,10 @@ pub fn compute_module_metrics(dep_graph: &DepGraph, resolved: &ResolvedCrate) ->
     let mut results = Vec::new();
 
     for idx in g.node_indices() {
+        // Only compute coupling metrics for module nodes, skip items.
         let (label, mod_path) = match &g[idx] {
-            GraphNode::Module { path, .. } => (path.to_string(), Some(path)),
-            GraphNode::Item { name, module, .. } => (format!("{module}::{name}"), None),
+            GraphNode::Module { path, .. } => (path.to_string(), path),
+            GraphNode::Item { .. } => continue,
         };
 
         let ca = dependents_of.get(&idx).map_or(0, |s| s.len());
@@ -260,10 +261,9 @@ pub fn compute_module_metrics(dep_graph: &DepGraph, resolved: &ResolvedCrate) ->
             None
         };
 
-        let abstractness = mod_path.and_then(|p| {
-            let total = *item_counts.get(p)?;
+        let abstractness = item_counts.get(mod_path).and_then(|&total| {
             if total > 0 {
-                Some(*trait_counts.get(p).unwrap_or(&0) as f64 / total as f64)
+                Some(*trait_counts.get(mod_path).unwrap_or(&0) as f64 / total as f64)
             } else {
                 None
             }

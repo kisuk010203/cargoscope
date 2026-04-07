@@ -144,9 +144,9 @@ fn print_report(
 
         // Flag zones.
         if let (Some(a), Some(i)) = (m.abstractness, m.instability) {
-            if a < 0.2 && i < 0.2 {
+            if a <= 0.2 && i <= 0.2 {
                 flagged.push((&m.label, "Zone of Pain (concrete + stable)"));
-            } else if a > 0.8 && i > 0.8 {
+            } else if a >= 0.8 && i >= 0.8 {
                 flagged.push((&m.label, "Zone of Uselessness (abstract + unstable)"));
             }
         }
