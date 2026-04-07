@@ -257,6 +257,7 @@ fn spanning_tree_count_for_component(adj: &[Vec<f64>], component: &[usize]) -> f
 
 /// Compute the determinant of a square matrix via LU decomposition
 /// with partial pivoting.
+#[allow(clippy::needless_range_loop)] // indices required for in-place row operations
 fn det_lu(matrix: &mut [Vec<f64>]) -> f64 {
     let n = matrix.len();
     if n == 0 {
@@ -300,8 +301,8 @@ fn det_lu(matrix: &mut [Vec<f64>]) -> f64 {
     }
 
     let mut det = sign;
-    for i in 0..n {
-        det *= matrix[i][i];
+    for (i, row) in matrix.iter().enumerate().take(n) {
+        det *= row[i];
     }
     det
 }

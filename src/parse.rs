@@ -136,12 +136,11 @@ impl<'ast> Visit<'ast> for ModDeclVisitor {
             if !attr.path().is_ident("path") {
                 return None;
             }
-            if let syn::Meta::NameValue(nv) = &attr.meta {
-                if let syn::Expr::Lit(el) = &nv.value {
-                    if let syn::Lit::Str(ls) = &el.lit {
-                        return Some(ls.value());
-                    }
-                }
+            if let syn::Meta::NameValue(nv) = &attr.meta
+                && let syn::Expr::Lit(el) = &nv.value
+                && let syn::Lit::Str(ls) = &el.lit
+            {
+                return Some(ls.value());
             }
             None
         });

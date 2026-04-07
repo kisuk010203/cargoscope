@@ -217,7 +217,7 @@ struct JsonGraph<'a> {
 pub fn to_json(graph: &DepGraph, writer: &mut dyn Write) -> std::io::Result<()> {
     let payload = build_json(graph);
     let bytes = serde_json::to_vec_pretty(&payload)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        .map_err(std::io::Error::other)?;
     writer.write_all(&bytes)
 }
 

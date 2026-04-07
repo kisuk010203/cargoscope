@@ -74,18 +74,17 @@ pub fn resolve_with_crate_names(
 
         // --- Resolve `impl` blocks ---
         for impl_block in &extraction.impl_blocks {
-            if let Some(trait_segs) = &impl_block.trait_path {
-                if let Some(target) =
+            if let Some(trait_segs) = &impl_block.trait_path
+                && let Some(target) =
                     resolve_path(trait_segs, mod_path, &known_modules)
-                {
-                    let dep = Dependency {
-                        from: mod_path.clone(),
-                        to: target,
-                        kind: DepKind::Implements,
-                        item_name: Some(impl_block.self_type.clone()),
-                    };
-                    module_deps.push(dep);
-                }
+            {
+                let dep = Dependency {
+                    from: mod_path.clone(),
+                    to: target,
+                    kind: DepKind::Implements,
+                    item_name: Some(impl_block.self_type.clone()),
+                };
+                module_deps.push(dep);
             }
         }
 
@@ -123,8 +122,7 @@ pub fn resolve_with_crate_names(
                     // conservative to avoid false positives.
                     if item_name != exported
                         && symbol_table
-                            .get(&(target_mod.clone(), exported.clone()))
-                            .is_some()
+                            .contains_key(&(target_mod.clone(), exported.clone()))
                     {
                         let dep = Dependency {
                             from: mod_path.clone(),
