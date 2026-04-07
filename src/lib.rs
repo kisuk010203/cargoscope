@@ -1,5 +1,7 @@
 pub mod discovery;
 pub mod error;
+pub mod export;
+pub mod graph;
 pub mod parse;
 pub mod resolve;
 pub mod types;

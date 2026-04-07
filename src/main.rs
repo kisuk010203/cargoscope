@@ -1,34 +1,57 @@
 use std::path::PathBuf;
 
 fn main() -> anyhow::Result<()> {
-    let manifest_path = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("Cargo.toml"));
+    let args: Vec<String> = std::env::args().collect();
 
-    let resolved = dep_graph_gen::analyze_crate(&manifest_path)?;
+    let mut manifest_path = PathBuf::from("Cargo.toml");
+    let mut format = "text";
 
-    println!("Modules discovered: {}", resolved.modules.len());
-    for (path, info) in &resolved.modules {
-        println!(
-            "  {} ({} items, {} submodules)",
-            path,
-            info.items.len(),
-            info.submodules.len(),
-        );
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--dot" => format = "dot",
+            "--json" => format = "json",
+            other => manifest_path = PathBuf::from(other),
+        }
+        i += 1;
     }
 
-    println!("\nDependencies: {}", resolved.dependencies.len());
-    for dep in &resolved.dependencies {
-        println!(
-            "  {} -> {} [{}{}]",
-            dep.from,
-            dep.to,
-            dep.kind,
-            dep.item_name
-                .as_ref()
-                .map_or(String::new(), |n| format!(": {n}")),
-        );
+    let resolved = dep_graph_gen::analyze_crate(&manifest_path)?;
+    let graph = dep_graph_gen::graph::DepGraph::module_graph(&resolved);
+
+    match format {
+        "dot" => {
+            print!("{}", dep_graph_gen::export::to_dot_string(&graph));
+        }
+        "json" => {
+            print!("{}", dep_graph_gen::export::to_json_string(&graph));
+        }
+        _ => {
+            println!("Modules discovered: {}", resolved.modules.len());
+            for (path, info) in &resolved.modules {
+                println!(
+                    "  {} ({} items, {} submodules)",
+                    path,
+                    info.items.len(),
+                    info.submodules.len(),
+                );
+            }
+
+            println!("\nDependencies: {}", resolved.dependencies.len());
+            for dep in &resolved.dependencies {
+                println!(
+                    "  {} -> {} [{}{}]",
+                    dep.from,
+                    dep.to,
+                    dep.kind,
+                    dep.item_name
+                        .as_ref()
+                        .map_or(String::new(), |n| format!(": {n}")),
+                );
+            }
+
+            println!("\nGraph: {} nodes, {} edges", graph.node_count(), graph.edge_count());
+        }
     }
 
     Ok(())
