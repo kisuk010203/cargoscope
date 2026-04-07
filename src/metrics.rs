@@ -649,6 +649,235 @@ pub fn compute_ahs(
     (weighted_sum / total_weight).clamp(0.0, 1.0)
 }
 
+// ---------------------------------------------------------------------------
+// Refactoring suggestions
+// ---------------------------------------------------------------------------
+
+/// Severity level for a refactoring suggestion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum Severity {
+    /// Must address — structural risk or maintenance hazard.
+    High,
+    /// Should address — meaningful improvement to architecture quality.
+    Medium,
+    /// Nice to have — minor improvement opportunity.
+    Low,
+}
+
+impl std::fmt::Display for Severity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::High => write!(f, "HIGH"),
+            Self::Medium => write!(f, "MED"),
+            Self::Low => write!(f, "LOW"),
+        }
+    }
+}
+
+/// A single actionable refactoring suggestion derived from metrics analysis.
+#[derive(Debug, Clone, Serialize)]
+pub struct Suggestion {
+    /// How urgent this suggestion is.
+    pub severity: Severity,
+    /// The module this suggestion applies to, or `None` for crate-wide suggestions.
+    pub module: Option<String>,
+    /// Short category tag (e.g. "cohesion", "coupling", "cycle").
+    pub category: String,
+    /// Human-readable, actionable description of what to do.
+    pub description: String,
+}
+
+/// Analyze all computed metrics and generate prioritized refactoring suggestions.
+///
+/// Returns suggestions sorted by severity (High first), then alphabetically by module.
+#[must_use]
+pub fn generate_suggestions(
+    graph_metrics: &GraphMetrics,
+    cycle_metrics: &CycleMetrics,
+    module_metrics: &[ModuleMetrics],
+    ahs: f64,
+) -> Vec<Suggestion> {
+    let mut suggestions = Vec::new();
+
+    // --- Crate-wide suggestions ---
+
+    if ahs > 0.7 {
+        suggestions.push(Suggestion {
+            severity: Severity::High,
+            module: None,
+            category: "health".to_owned(),
+            description: format!(
+                "Architecture health score is {ahs:.2} (unhealthy). \
+                 Consider a focused refactoring sprint targeting the highest-severity items below."
+            ),
+        });
+    } else if ahs > 0.5 {
+        suggestions.push(Suggestion {
+            severity: Severity::Medium,
+            module: None,
+            category: "health".to_owned(),
+            description: format!(
+                "Architecture health score is {ahs:.2} (moderate). \
+                 Address high-severity items to improve maintainability."
+            ),
+        });
+    }
+
+    if let Some(t) = graph_metrics.tangling {
+        if t > 0.9 {
+            suggestions.push(Suggestion {
+                severity: Severity::Medium,
+                module: None,
+                category: "encapsulation".to_owned(),
+                description: format!(
+                    "Tangling index is {t:.2} — nearly all dependencies cross module boundaries. \
+                     Consider introducing facade modules or re-exporting public APIs to reduce coupling."
+                ),
+            });
+        }
+    }
+
+    if cycle_metrics.cycle_count > 0 {
+        suggestions.push(Suggestion {
+            severity: Severity::High,
+            module: None,
+            category: "cycle".to_owned(),
+            description: format!(
+                "{} dependency cycle(s) detected ({:.0}% of modules participate). \
+                 Break cycles by extracting shared types into a new leaf module or inverting dependencies with traits.",
+                cycle_metrics.cycle_count,
+                cycle_metrics.participation_ratio * 100.0,
+            ),
+        });
+    }
+
+    if graph_metrics.max_depth > 0 && graph_metrics.max_width > graph_metrics.max_depth * 3 {
+        suggestions.push(Suggestion {
+            severity: Severity::Low,
+            module: None,
+            category: "structure".to_owned(),
+            description: format!(
+                "Module tree is very wide (width={}) relative to depth (depth={}). \
+                 Consider grouping related modules under intermediate parent modules for better organisation.",
+                graph_metrics.max_width, graph_metrics.max_depth,
+            ),
+        });
+    }
+
+    // --- Per-module suggestions ---
+
+    for m in module_metrics {
+        // LCOM4: low cohesion
+        if m.lcom4 > 3 {
+            suggestions.push(Suggestion {
+                severity: if m.lcom4 > 6 { Severity::High } else { Severity::Medium },
+                module: Some(m.label.clone()),
+                category: "cohesion".to_owned(),
+                description: format!(
+                    "LCOM4={} — this module contains {} disconnected groups of items. \
+                     Split into separate modules, each owning one cohesive group.",
+                    m.lcom4, m.lcom4,
+                ),
+            });
+        }
+
+        // Zone of Pain: concrete + stable (hard to change, everything depends on it)
+        if let (Some(a), Some(i)) = (m.abstractness, m.instability) {
+            if a <= 0.2 && i <= 0.2 {
+                suggestions.push(Suggestion {
+                    severity: Severity::Medium,
+                    module: Some(m.label.clone()),
+                    category: "coupling".to_owned(),
+                    description: format!(
+                        "Zone of Pain (A={a:.2}, I={i:.2}): concrete and stable. \
+                         Extract traits/interfaces so dependents can rely on abstractions instead of concrete types."
+                    ),
+                });
+            }
+
+            // Zone of Uselessness: abstract + unstable (nobody uses these abstractions)
+            if a >= 0.8 && i >= 0.8 {
+                suggestions.push(Suggestion {
+                    severity: Severity::Low,
+                    module: Some(m.label.clone()),
+                    category: "coupling".to_owned(),
+                    description: format!(
+                        "Zone of Uselessness (A={a:.2}, I={i:.2}): highly abstract but unstable. \
+                         These abstractions may be unused — consider removing or consolidating them."
+                    ),
+                });
+            }
+        }
+
+        // God module
+        if m.is_god_module {
+            suggestions.push(Suggestion {
+                severity: Severity::High,
+                module: Some(m.label.clone()),
+                category: "responsibility".to_owned(),
+                description: format!(
+                    "God module (fan-out={}): depends on too many other modules. \
+                     Break into smaller modules with focused responsibilities.",
+                    m.fan_out,
+                ),
+            });
+        }
+
+        // Bottleneck
+        if m.is_bottleneck {
+            suggestions.push(Suggestion {
+                severity: Severity::High,
+                module: Some(m.label.clone()),
+                category: "coupling".to_owned(),
+                description: format!(
+                    "Bottleneck (fan-in={}): too many modules depend on this one. \
+                     Reduce the public API surface or split into focused sub-modules.",
+                    m.fan_in,
+                ),
+            });
+        }
+
+        // High distance from main sequence
+        if let Some(d) = m.distance {
+            if d > 0.7 {
+                suggestions.push(Suggestion {
+                    severity: Severity::Low,
+                    module: Some(m.label.clone()),
+                    category: "balance".to_owned(),
+                    description: format!(
+                        "Distance from main sequence is {d:.2}. \
+                         This module's abstractness/instability balance is off — \
+                         review whether it needs more abstractions or fewer dependencies."
+                    ),
+                });
+            }
+        }
+
+        // Cycle participant
+        if m.in_cycle {
+            suggestions.push(Suggestion {
+                severity: Severity::Medium,
+                module: Some(m.label.clone()),
+                category: "cycle".to_owned(),
+                description: "Participates in a dependency cycle. \
+                     Extract the shared dependency into a new module to break the cycle."
+                    .to_owned(),
+            });
+        }
+    }
+
+    // Sort: High first, then Medium, then Low; within same severity, by module name.
+    suggestions.sort_by(|a, b| {
+        a.severity.cmp(&b.severity).then_with(|| {
+            let a_mod = a.module.as_deref().unwrap_or("");
+            let b_mod = b.module.as_deref().unwrap_or("");
+            a_mod.cmp(b_mod)
+        })
+    });
+
+    suggestions
+}
+
 /// Build a symmetric adjacency matrix from a directed graph.
 /// Multi-edges are collapsed and self-loops are ignored.
 fn build_undirected_adj(g: &DiGraph<GraphNode, GraphEdge>) -> Vec<Vec<f64>> {
@@ -1627,5 +1856,137 @@ mod tests {
         };
         let score = compute_ahs(&gm, &cm, &mm, &weights);
         assert!((score - 0.1).abs() < 1e-9, "expected ~0.1, got {score}");
+    }
+
+    // -----------------------------------------------------------------------
+    // Suggestion engine tests
+    // -----------------------------------------------------------------------
+
+    fn make_default_gm() -> GraphMetrics {
+        GraphMetrics {
+            spanning_tree_count: 1.0, entropy: 0.0, node_count: 3, edge_count: 2,
+            normalized_entropy: Some(0.1), component_count: 1, density: Some(0.33),
+            max_fan_in: None, max_fan_out: None, max_depth: 2, max_width: 1,
+            tangling: Some(0.3),
+        }
+    }
+
+    fn make_default_cm() -> CycleMetrics {
+        CycleMetrics { cycle_count: 0, largest_cycle_size: 0, participation_ratio: 0.0 }
+    }
+
+    fn make_module_mm(label: &str, lcom4: usize, fan_in: usize, fan_out: usize,
+                      abstractness: Option<f64>, instability: Option<f64>,
+                      in_cycle: bool, is_god: bool, is_bottleneck: bool) -> ModuleMetrics {
+        let distance = match (abstractness, instability) {
+            (Some(a), Some(i)) => Some((a + i - 1.0).abs()),
+            _ => None,
+        };
+        ModuleMetrics {
+            label: label.to_owned(), ca: fan_in, ce: fan_out,
+            instability, abstractness, distance, fan_in, fan_out,
+            in_cycle, lcom4, is_god_module: is_god, is_bottleneck,
+        }
+    }
+
+    #[test]
+    fn suggestion_lcom4_split() {
+        let gm = make_default_gm();
+        let cm = make_default_cm();
+        let mm = vec![make_module_mm("crate::big", 5, 1, 1, Some(0.5), Some(0.5), false, false, false)];
+        let suggestions = generate_suggestions(&gm, &cm, &mm, 0.2);
+        assert!(
+            suggestions.iter().any(|s| s.category == "cohesion" && s.module.as_deref() == Some("crate::big")),
+            "expected cohesion suggestion for LCOM4=5, got: {suggestions:?}"
+        );
+    }
+
+    #[test]
+    fn suggestion_zone_of_pain() {
+        let gm = make_default_gm();
+        let cm = make_default_cm();
+        let mm = vec![make_module_mm("crate::types", 0, 5, 0, Some(0.0), Some(0.0), false, false, false)];
+        let suggestions = generate_suggestions(&gm, &cm, &mm, 0.2);
+        assert!(
+            suggestions.iter().any(|s| s.category == "coupling" && s.description.contains("Zone of Pain")),
+            "expected Zone of Pain suggestion, got: {suggestions:?}"
+        );
+    }
+
+    #[test]
+    fn suggestion_cycle_participants() {
+        let gm = make_default_gm();
+        let cm = CycleMetrics { cycle_count: 1, largest_cycle_size: 3, participation_ratio: 0.5 };
+        let mm = vec![
+            make_module_mm("crate::a", 1, 1, 1, Some(0.5), Some(0.5), true, false, false),
+            make_module_mm("crate::b", 1, 1, 1, Some(0.5), Some(0.5), true, false, false),
+        ];
+        let suggestions = generate_suggestions(&gm, &cm, &mm, 0.3);
+        // Should have a crate-wide cycle suggestion + per-module cycle suggestions
+        assert!(
+            suggestions.iter().any(|s| s.category == "cycle" && s.module.is_none()),
+            "expected crate-wide cycle suggestion"
+        );
+        assert!(
+            suggestions.iter().any(|s| s.category == "cycle" && s.module.as_deref() == Some("crate::a")),
+            "expected per-module cycle suggestion for crate::a"
+        );
+    }
+
+    #[test]
+    fn suggestion_healthy_no_suggestions() {
+        let gm = make_default_gm();
+        let cm = make_default_cm();
+        let mm = vec![
+            make_module_mm("crate::a", 1, 1, 1, Some(0.5), Some(0.5), false, false, false),
+            make_module_mm("crate::b", 1, 1, 1, Some(0.5), Some(0.5), false, false, false),
+        ];
+        let suggestions = generate_suggestions(&gm, &cm, &mm, 0.2);
+        assert!(suggestions.is_empty(), "healthy codebase should produce no suggestions, got: {suggestions:?}");
+    }
+
+    #[test]
+    fn suggestion_sorted_by_severity() {
+        let gm = GraphMetrics {
+            tangling: Some(0.95),
+            ..make_default_gm()
+        };
+        let cm = CycleMetrics { cycle_count: 1, largest_cycle_size: 2, participation_ratio: 0.5 };
+        let mm = vec![
+            make_module_mm("crate::a", 1, 1, 1, Some(0.5), Some(0.5), true, false, false),
+            make_module_mm("crate::z", 7, 1, 1, Some(0.5), Some(0.5), false, false, false),
+        ];
+        let suggestions = generate_suggestions(&gm, &cm, &mm, 0.8);
+        // First suggestions should be High severity
+        assert_eq!(suggestions[0].severity, Severity::High);
+        // Verify ordering: all High before Medium before Low
+        let severities: Vec<Severity> = suggestions.iter().map(|s| s.severity).collect();
+        for w in severities.windows(2) {
+            assert!(w[0] <= w[1], "suggestions not sorted by severity: {severities:?}");
+        }
+    }
+
+    #[test]
+    fn suggestion_god_module() {
+        let gm = make_default_gm();
+        let cm = make_default_cm();
+        let mm = vec![make_module_mm("crate::hub", 1, 0, 8, Some(0.0), Some(1.0), false, true, false)];
+        let suggestions = generate_suggestions(&gm, &cm, &mm, 0.3);
+        assert!(
+            suggestions.iter().any(|s| s.category == "responsibility" && s.description.contains("God module")),
+            "expected god module suggestion, got: {suggestions:?}"
+        );
+    }
+
+    #[test]
+    fn suggestion_bottleneck() {
+        let gm = make_default_gm();
+        let cm = make_default_cm();
+        let mm = vec![make_module_mm("crate::core", 1, 10, 0, Some(0.0), Some(0.0), false, false, true)];
+        let suggestions = generate_suggestions(&gm, &cm, &mm, 0.3);
+        assert!(
+            suggestions.iter().any(|s| s.category == "coupling" && s.description.contains("Bottleneck")),
+            "expected bottleneck suggestion, got: {suggestions:?}"
+        );
     }
 }
