@@ -16,6 +16,7 @@ use petgraph::visit::EdgeRef;
 use serde::Serialize;
 
 use crate::graph::{DepGraph, GraphNode};
+use crate::metrics::GraphMetrics;
 use crate::types::ItemKind;
 
 // ---------------------------------------------------------------------------
@@ -259,6 +260,27 @@ fn build_json(graph: &DepGraph) -> JsonGraph<'_> {
         .collect();
 
     JsonGraph { nodes, edges }
+}
+
+/// Top-level JSON payload with metrics included.
+#[derive(Serialize)]
+struct JsonGraphWithMetrics<'a> {
+    nodes: Vec<JsonNode<'a>>,
+    edges: Vec<JsonEdge<'a>>,
+    metrics: GraphMetrics,
+}
+
+/// Export the graph in JSON format with metrics included as a [`String`].
+#[must_use]
+pub fn to_json_with_metrics_string(graph: &DepGraph) -> String {
+    let base = build_json(graph);
+    let metrics = crate::metrics::compute_metrics(graph);
+    let payload = JsonGraphWithMetrics {
+        nodes: base.nodes,
+        edges: base.edges,
+        metrics,
+    };
+    serde_json::to_string_pretty(&payload).unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------

@@ -16,11 +16,12 @@
 use petgraph::Direction;
 use petgraph::graph::DiGraph;
 use petgraph::visit::EdgeRef;
+use serde::Serialize;
 
 use crate::graph::{DepGraph, GraphEdge, GraphNode};
 
 /// Metrics computed for a [`DepGraph`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct GraphMetrics {
     /// Number of directed spanning arborescences (spanning tree count).
     /// For undirected interpretation, this counts rooted spanning trees.
@@ -47,7 +48,7 @@ pub struct GraphMetrics {
 }
 
 /// A node label paired with its degree, used for fan-in/fan-out reporting.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FanEntry {
     /// Human-readable label for the node.
     pub label: String,
