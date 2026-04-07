@@ -117,16 +117,22 @@ fn print_report(
     let cycle_metrics = dep_graph_gen::metrics::compute_cycle_metrics(graph);
     let module_metrics = dep_graph_gen::metrics::compute_module_metrics(graph, resolved);
 
+    let ahs = dep_graph_gen::metrics::compute_ahs(
+        &graph_metrics,
+        &cycle_metrics,
+        &module_metrics,
+        &dep_graph_gen::metrics::AhsWeights::default(),
+    );
+
     // --- Per-module table ---
-    // Find the longest label for column width.
     let max_label = module_metrics.iter().map(|m| m.label.len()).max().unwrap_or(6).max(6);
 
     println!(
-        "{:<width$}  {:>3}  {:>3}  {:>5}  {:>5}  {:>5}  {:>4}  {:>4}  {:>5}",
-        "Module", "Ca", "Ce", "I", "A", "D", "F-in", "F-out", "Cycle",
+        "{:<width$}  {:>3}  {:>3}  {:>5}  {:>5}  {:>5}  {:>4}  {:>4}  {:>5}  {:>5}",
+        "Module", "Ca", "Ce", "I", "A", "D", "F-in", "F-out", "Cycle", "LCOM4",
         width = max_label,
     );
-    println!("{}", "-".repeat(max_label + 42));
+    println!("{}", "-".repeat(max_label + 50));
 
     let mut flagged: Vec<(&str, &str)> = Vec::new();
 
@@ -135,10 +141,15 @@ fn print_report(
         let a_str = m.abstractness.map_or("  -  ".to_owned(), |v| format!("{v:.2}"));
         let d_str = m.distance.map_or("  -  ".to_owned(), |v| format!("{v:.2}"));
         let cycle_str = if m.in_cycle { "  Y" } else { "  -" };
+        let lcom4_str = if m.lcom4 > 0 {
+            format!("{:>5}", m.lcom4)
+        } else {
+            "    -".to_owned()
+        };
 
         println!(
-            "{:<width$}  {:>3}  {:>3}  {:>5}  {:>5}  {:>5}  {:>4}  {:>4}  {:>5}",
-            m.label, m.ca, m.ce, i_str, a_str, d_str, m.fan_in, m.fan_out, cycle_str,
+            "{:<width$}  {:>3}  {:>3}  {:>5}  {:>5}  {:>5}  {:>4}  {:>4}  {:>5}  {}",
+            m.label, m.ca, m.ce, i_str, a_str, d_str, m.fan_in, m.fan_out, cycle_str, lcom4_str,
             width = max_label,
         );
 
@@ -149,6 +160,12 @@ fn print_report(
             } else if a >= 0.8 && i >= 0.8 {
                 flagged.push((&m.label, "Zone of Uselessness (abstract + unstable)"));
             }
+        }
+        if m.is_god_module {
+            flagged.push((&m.label, "God module (fan-out > mean+2\u{03c3})"));
+        }
+        if m.is_bottleneck {
+            flagged.push((&m.label, "Bottleneck (fan-in > mean+2\u{03c3})"));
         }
     }
 
@@ -178,10 +195,17 @@ fn print_report(
         if vals.is_empty() { 0.0 } else { vals.iter().sum::<f64>() / vals.len() as f64 }
     };
     println!("Avg instability:     {:.4}", avg_instability);
+    println!("Max depth:           {}", graph_metrics.max_depth);
+    println!("Max width:           {}", graph_metrics.max_width);
+    if let Some(t) = graph_metrics.tangling {
+        println!("Tangling index:      {:.4}", t);
+    }
 
     println!("Cycles:              {}", cycle_metrics.cycle_count);
     if cycle_metrics.cycle_count > 0 {
         println!("Largest cycle:       {} nodes", cycle_metrics.largest_cycle_size);
         println!("Cycle participation: {:.1}%", cycle_metrics.participation_ratio * 100.0);
     }
+
+    println!("Health score (AHS):  {:.4} (0=healthy, 1=unhealthy)", ahs);
 }
