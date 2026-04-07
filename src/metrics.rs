@@ -38,6 +38,10 @@ pub struct GraphMetrics {
 
 /// Compute structural metrics for a dependency graph.
 ///
+/// For disconnected graphs, entropy is computed per connected component
+/// and summed: `H(G) = Σ ln(t(Cᵢ))`. This ensures disconnected graphs
+/// still produce meaningful metrics rather than collapsing to zero.
+///
 /// The directed edges are treated as undirected connectivity for the
 /// Kirchhoff spanning tree count, since dependency graphs are typically
 /// DAGs and the undirected interpretation captures structural complexity.
@@ -58,38 +62,50 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
         };
     }
 
-    let stc = spanning_tree_count_undirected(g);
-    let entropy = if stc > 1.0 { stc.ln() } else { 0.0 };
+    // Build undirected adjacency once, reuse for components + spanning trees.
+    let adj = build_undirected_adj(g);
+    let components = connected_components(n, &adj);
+
+    // Compute per-component spanning tree counts and sum entropies.
+    let mut total_entropy = 0.0_f64;
+    let mut total_stc = 1.0_f64; // product of per-component counts
+    let mut any_component_has_trees = false;
+
+    for component in &components {
+        let stc = spanning_tree_count_for_component(&adj, component);
+        if stc > 0.0 {
+            any_component_has_trees = true;
+            total_stc *= stc;
+            if stc > 1.0 {
+                total_entropy += stc.ln();
+            }
+        }
+    }
+
+    if !any_component_has_trees {
+        total_stc = 0.0;
+    }
+
     let normalized = if n >= 2 {
         let max = (n as f64).ln();
-        if max > 0.0 { Some(entropy / max) } else { None }
+        if max > 0.0 { Some(total_entropy / max) } else { None }
     } else {
         None
     };
 
     GraphMetrics {
-        spanning_tree_count: stc,
-        entropy,
+        spanning_tree_count: total_stc,
+        entropy: total_entropy,
         node_count: n,
         edge_count: e,
         normalized_entropy: normalized,
     }
 }
 
-/// Compute the number of spanning trees via Kirchhoff's Matrix Tree Theorem
-/// on the undirected interpretation of the graph.
-///
-/// Directed edges are treated as undirected (a→b and b→a both contribute
-/// the same undirected edge {a,b}). The Laplacian `L = D - A` is built
-/// from the resulting symmetric adjacency matrix, and the spanning tree
-/// count is `det(L')` where `L'` has one row and column removed.
-fn spanning_tree_count_undirected(g: &DiGraph<GraphNode, GraphEdge>) -> f64 {
+/// Build a symmetric adjacency matrix from a directed graph.
+/// Multi-edges are collapsed and self-loops are ignored.
+fn build_undirected_adj(g: &DiGraph<GraphNode, GraphEdge>) -> Vec<Vec<f64>> {
     let n = g.node_count();
-    if n <= 1 {
-        return if n == 1 { 1.0 } else { 0.0 };
-    }
-
-    // Build symmetric adjacency matrix (collapse multi-edges, ignore self-loops).
     let mut adj = vec![vec![0.0_f64; n]; n];
     for edge in g.edge_references() {
         let s = edge.source().index();
@@ -99,22 +115,67 @@ fn spanning_tree_count_undirected(g: &DiGraph<GraphNode, GraphEdge>) -> f64 {
             adj[t][s] = 1.0;
         }
     }
+    adj
+}
 
-    // Laplacian: L[i][i] = degree(i), L[i][j] = -adj[i][j] for i ≠ j.
-    let mut laplacian = vec![vec![0.0_f64; n]; n];
-    for i in 0..n {
+/// Find connected components using BFS on the undirected adjacency matrix.
+/// Returns a Vec of components, each being a sorted Vec of node indices.
+fn connected_components(n: usize, adj: &[Vec<f64>]) -> Vec<Vec<usize>> {
+    let mut visited = vec![false; n];
+    let mut components = Vec::new();
+
+    for start in 0..n {
+        if visited[start] {
+            continue;
+        }
+        let mut component = Vec::new();
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(start);
+        visited[start] = true;
+
+        while let Some(node) = queue.pop_front() {
+            component.push(node);
+            for (neighbor, &weight) in adj[node].iter().enumerate() {
+                if weight > 0.0 && !visited[neighbor] {
+                    visited[neighbor] = true;
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+
+        component.sort_unstable();
+        components.push(component);
+    }
+
+    components
+}
+
+/// Compute the spanning tree count for a single connected component
+/// using Kirchhoff's Matrix Tree Theorem.
+///
+/// Builds the Laplacian sub-matrix for the given node indices and
+/// computes `|det(L')|` where `L'` has one row and column removed.
+fn spanning_tree_count_for_component(adj: &[Vec<f64>], component: &[usize]) -> f64 {
+    let k = component.len();
+    if k <= 1 {
+        return if k == 1 { 1.0 } else { 0.0 };
+    }
+
+    // Build k×k Laplacian for this component.
+    let mut laplacian = vec![vec![0.0_f64; k]; k];
+    for (ci, &i) in component.iter().enumerate() {
         let mut deg = 0.0;
-        for j in 0..n {
-            if i != j {
-                laplacian[i][j] = -adj[i][j];
+        for (cj, &j) in component.iter().enumerate() {
+            if ci != cj {
+                laplacian[ci][cj] = -adj[i][j];
                 deg += adj[i][j];
             }
         }
-        laplacian[i][i] = deg;
+        laplacian[ci][ci] = deg;
     }
 
-    // Remove row 0 and column 0 to get the (n-1)×(n-1) cofactor.
-    let m = n - 1;
+    // Remove row 0 and column 0 to get (k-1)×(k-1) cofactor.
+    let m = k - 1;
     let mut minor = vec![vec![0.0_f64; m]; m];
     for i in 0..m {
         for j in 0..m {
@@ -275,14 +336,46 @@ mod tests {
     }
 
     #[test]
-    fn disconnected_graph_zero_trees() {
-        // Two disconnected nodes — no spanning arborescence.
+    fn disconnected_singletons_no_entropy() {
+        // Two disconnected single nodes — each has 1 spanning tree, product = 1.
         let mut g = DiGraph::new();
         g.add_node(module_node("a"));
         g.add_node(module_node("b"));
         let m = compute_metrics(&wrap(g));
-        assert!((m.spanning_tree_count).abs() < 1e-9);
+        assert!((m.spanning_tree_count - 1.0).abs() < 1e-9);
         assert_eq!(m.entropy, 0.0);
+    }
+
+    #[test]
+    fn disconnected_components_with_cycles() {
+        // Component 1: K3 (a-b-c) — 3 spanning trees
+        // Component 2: K3 (d-e-f) — 3 spanning trees
+        // Total STC = 3 * 3 = 9, entropy = ln(3) + ln(3) = 2*ln(3)
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        let c = g.add_node(module_node("c"));
+        let d = g.add_node(module_node("d"));
+        let e = g.add_node(module_node("e"));
+        let f = g.add_node(module_node("f"));
+
+        let edge = || GraphEdge { kind: DepKind::Use, item_name: None };
+
+        // K3: a-b-c
+        g.add_edge(a, b, edge());
+        g.add_edge(b, c, edge());
+        g.add_edge(c, a, edge());
+
+        // K3: d-e-f
+        g.add_edge(d, e, edge());
+        g.add_edge(e, f, edge());
+        g.add_edge(f, d, edge());
+
+        let m = compute_metrics(&wrap(g));
+        assert!((m.spanning_tree_count - 9.0).abs() < 1e-9);
+        let expected_entropy = 2.0 * 3.0_f64.ln();
+        assert!((m.entropy - expected_entropy).abs() < 1e-9);
+        assert!(m.entropy > 0.0, "disconnected graph with cycles must have non-zero entropy");
     }
 
     #[test]
