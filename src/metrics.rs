@@ -55,6 +55,10 @@ pub struct GraphMetrics {
     pub max_fan_in: Option<FanEntry>,
     /// Node with the highest out-degree (most dependencies). `None` if empty.
     pub max_fan_out: Option<FanEntry>,
+    /// Longest directed path from any root (in-degree 0) to any leaf.
+    pub max_depth: usize,
+    /// Maximum number of nodes at any single depth level (BFS layers from roots).
+    pub max_width: usize,
 }
 
 /// A node label paired with its degree, used for fan-in/fan-out reporting.
@@ -93,6 +97,8 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
             density: None,
             max_fan_in: fan_in_out(dep_graph, true),
             max_fan_out: fan_in_out(dep_graph, false),
+            max_depth: 0,
+            max_width: n.min(1),
         };
     }
 
@@ -137,6 +143,8 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
         }
     };
 
+    let (max_depth, max_width) = compute_depth_width(g);
+
     GraphMetrics {
         spanning_tree_count: total_stc,
         entropy: total_entropy,
@@ -147,6 +155,8 @@ pub fn compute_metrics(dep_graph: &DepGraph) -> GraphMetrics {
         density,
         max_fan_in: fan_in_out(dep_graph, true),
         max_fan_out: fan_in_out(dep_graph, false),
+        max_depth,
+        max_width,
     }
 }
 
@@ -174,6 +184,70 @@ fn fan_in_out(dep_graph: &DepGraph, incoming: bool) -> Option<FanEntry> {
             };
             FanEntry { label, degree }
         })
+}
+
+// ---------------------------------------------------------------------------
+// Depth & width of the dependency DAG
+// ---------------------------------------------------------------------------
+
+/// Compute max depth and max width of the directed dependency graph via BFS.
+///
+/// Roots are nodes with in-degree 0. Depth is the longest path from any root
+/// to any reachable node. Width is the maximum number of nodes at any single
+/// depth level. For graphs with cycles, nodes are assigned the depth at which
+/// BFS first reaches them.
+fn compute_depth_width(g: &DiGraph<GraphNode, GraphEdge>) -> (usize, usize) {
+    let n = g.node_count();
+    if n == 0 {
+        return (0, 0);
+    }
+
+    // Find roots (in-degree 0). If none (all nodes in cycles), use all nodes.
+    let roots: Vec<petgraph::graph::NodeIndex> = g
+        .node_indices()
+        .filter(|&idx| g.edges_directed(idx, Direction::Incoming).count() == 0)
+        .collect();
+
+    let starts = if roots.is_empty() {
+        g.node_indices().collect::<Vec<_>>()
+    } else {
+        roots
+    };
+
+    let mut depth_of = vec![usize::MAX; n];
+    let mut queue = std::collections::VecDeque::new();
+
+    for &root in &starts {
+        if depth_of[root.index()] == usize::MAX {
+            depth_of[root.index()] = 0;
+            queue.push_back(root);
+        }
+    }
+
+    let mut max_depth = 0_usize;
+
+    while let Some(node) = queue.pop_front() {
+        let d = depth_of[node.index()];
+        for edge in g.edges_directed(node, Direction::Outgoing) {
+            let tgt = edge.target();
+            if depth_of[tgt.index()] == usize::MAX {
+                depth_of[tgt.index()] = d + 1;
+                max_depth = max_depth.max(d + 1);
+                queue.push_back(tgt);
+            }
+        }
+    }
+
+    // Count nodes per depth level to find max width.
+    let mut width_at: HashMap<usize, usize> = HashMap::new();
+    for &d in &depth_of {
+        if d != usize::MAX {
+            *width_at.entry(d).or_insert(0) += 1;
+        }
+    }
+    let max_width = width_at.values().copied().max().unwrap_or(0);
+
+    (max_depth, max_width)
 }
 
 // ---------------------------------------------------------------------------
@@ -920,6 +994,57 @@ mod tests {
         let b_metrics = mm.iter().find(|m| m.label.ends_with("::b")).unwrap();
         // b: D = |0.0 + 1.0 - 1| = 0.0 (on the main sequence)
         assert!((b_metrics.distance.unwrap() - 0.0).abs() < 1e-9);
+    }
+
+    // -----------------------------------------------------------------------
+    // Depth & width tests
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn depth_width_empty() {
+        let g: DiGraph<GraphNode, GraphEdge> = DiGraph::new();
+        let m = compute_metrics(&wrap(g));
+        assert_eq!(m.max_depth, 0);
+        assert_eq!(m.max_width, 0);
+    }
+
+    #[test]
+    fn depth_width_single_node() {
+        let mut g = DiGraph::new();
+        g.add_node(module_node("a"));
+        let m = compute_metrics(&wrap(g));
+        assert_eq!(m.max_depth, 0);
+        assert_eq!(m.max_width, 1);
+    }
+
+    #[test]
+    fn depth_width_linear_chain() {
+        // a -> b -> c: depth=2, width=1
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        let c = g.add_node(module_node("c"));
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(b, c, GraphEdge { kind: DepKind::Use, item_name: None });
+        let m = compute_metrics(&wrap(g));
+        assert_eq!(m.max_depth, 2);
+        assert_eq!(m.max_width, 1);
+    }
+
+    #[test]
+    fn depth_width_fan_out() {
+        // a -> {b, c, d}: depth=1, width=3
+        let mut g = DiGraph::new();
+        let a = g.add_node(module_node("a"));
+        let b = g.add_node(module_node("b"));
+        let c = g.add_node(module_node("c"));
+        let d = g.add_node(module_node("d"));
+        g.add_edge(a, b, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(a, c, GraphEdge { kind: DepKind::Use, item_name: None });
+        g.add_edge(a, d, GraphEdge { kind: DepKind::Use, item_name: None });
+        let m = compute_metrics(&wrap(g));
+        assert_eq!(m.max_depth, 1);
+        assert_eq!(m.max_width, 3);
     }
 
     // -----------------------------------------------------------------------
