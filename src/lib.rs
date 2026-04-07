@@ -26,6 +26,11 @@ pub fn analyze_crate(manifest_path: &Path) -> Result<ResolvedCrate> {
 
     for layout in workspace.crates.values() {
         for (mod_path, file_path) in &layout.modules {
+            // Skip files that don't exist (e.g., build-generated modules).
+            if !file_path.exists() {
+                continue;
+            }
+
             all_modules.insert(mod_path.clone(), file_path.clone());
 
             let source =

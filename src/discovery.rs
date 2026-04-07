@@ -116,6 +116,12 @@ fn visit_file(
     module_path: &ModulePath,
     modules: &mut HashMap<ModulePath, PathBuf>,
 ) -> Result<()> {
+    // Skip files that don't exist (e.g., build-generated modules).
+    if !file_path.exists() {
+        eprintln!("warning: skipping missing file: {}", file_path.display());
+        return Ok(());
+    }
+
     let src = std::fs::read_to_string(file_path).map_err(|e| Error::FileRead {
         path: file_path.to_owned(),
         source: e,
